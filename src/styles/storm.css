@@ -1,0 +1,120 @@
+/* Section 4 — Cinematic Chip Storm Transition */
+.storm-section {
+  position: relative;
+  width: 100%;
+  min-height: 138svh;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.storm-sticky {
+  position: sticky;
+  top: 0;
+  width: 100%;
+  height: 100svh;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding: calc(var(--header-height) + 20px) var(--gutter) clamp(26px, 4vw, 48px);
+}
+
+.storm-hud {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 253, 248, 0.22);
+  background: rgba(20, 4, 7, 0.42);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--color-white);
+  opacity: 0;
+  transform: translateY(12px);
+  transition:
+    opacity 0.4s ease,
+    transform 0.4s var(--ease-expo),
+    background-color 0.45s ease,
+    border-color 0.45s ease,
+    color 0.45s ease;
+}
+
+.storm-hud.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.storm-hud.is-cream {
+  background: rgba(242, 237, 227, 0.78);
+  border-color: rgba(22, 19, 17, 0.16);
+  color: var(--color-ink);
+}
+
+.storm-hud__plus {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  opacity: 0.65;
+}
+
+.storm-hud__label {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  opacity: 0.78;
+}
+
+.storm-hud__rate {
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(1.35rem, 2.2vw, 1.85rem);
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.storm-hud__unit {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  opacity: 0.68;
+}
+
+.storm-cream-cue {
+  margin-top: 14px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: rgba(242, 237, 227, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: rgba(22, 19, 17, 0.74);
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 0.45s ease,
+    transform 0.45s var(--ease-expo);
+}
+
+.storm-cream-cue.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (max-width: 900px) {
+  .storm-sticky {
+    padding-bottom: max(90px, calc(env(safe-area-inset-bottom) + 78px));
+  }
+
+  .storm-hud {
+    gap: 10px;
+    padding: 8px 14px;
+  }
+}
+

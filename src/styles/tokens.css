@@ -1,0 +1,80 @@
+:root {
+  /* Core brand & surface colors */
+  --color-crimson-deep: #4f040e;
+  --color-crimson-mid: #7d0918;
+  --color-crimson: #ba0f24;
+  --color-red-bright: #e92238;
+  --color-yellow-lays: #ffd21e;
+  --color-orange-cta: #ff4733;
+  --color-cream: #f2ede3;
+  --color-cream-soft: #f7f3eb;
+  --color-charcoal: #171310;
+  --color-charcoal-soft: #231e19;
+  --color-tray-green: #142716;
+  --color-tray-ring: #1d3b21;
+  --color-ink: #161311;
+  --color-white: #fffdf8;
+
+  /* Dynamic flavor theme variables (defaults to Flamin' Hot 05) */
+  --flavor-color: #ba0f24;
+  --flavor-deep: #660512;
+  --flavor-glow: #eb233c;
+  --flavor-ink: #fff9f0;
+  --flavor-accent: #ff2e43;
+
+  /* Typography */
+  --font-display: 'Archivo Variable', 'Archivo', system-ui, -apple-system, sans-serif;
+  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-script: 'Pacifico', cursive;
+
+  /* Type scale */
+  --text-2xs: 0.625rem;
+  --text-xs: 0.72rem;
+  --text-sm: 0.85rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-display-md: clamp(2rem, 3.8vw, 3.5rem);
+  --text-display-lg: clamp(2.4rem, 5.2vw, 4.75rem);
+  --text-display-xl: clamp(2.8rem, 6.4vw, 5.8rem);
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 22px;
+  --radius-xl: 28px;
+  --radius-pill: 9999px;
+
+  /* Layout & safe viewport spacing */
+  --gutter: clamp(16px, 2.5vw, 36px);
+  --header-height: 76px;
+  --crosshair-inset: clamp(14px, 1.8vw, 24px);
+
+  /* Borders & Glass */
+  --border-light: rgba(255, 253, 248, 0.16);
+  --border-light-strong: rgba(255, 253, 248, 0.34);
+  --border-dark: rgba(22, 19, 17, 0.14);
+  --glass-dark: rgba(22, 6, 9, 0.36);
+  --glass-light: rgba(22, 19, 17, 0.06);
+
+  /* Z-index layers */
+  --z-canvas: 1;
+  --z-stage: 10;
+  --z-crosshairs: 20;
+  --z-header: 40;
+  --z-preloader: 80;
+  --z-fallback: 90;
+
+  /* Timing */
+  --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-smooth: cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+@media (max-width: 768px) {
+  :root {
+    --header-height: 64px;
+    --gutter: 16px;
+    --crosshair-inset: 12px;
+  }
+}
+
