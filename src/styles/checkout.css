@@ -328,6 +328,30 @@
   object-fit: contain;
 }
 
+.cl-co-item__pack-thumbs {
+  display: inline-flex;
+  align-items: center;
+  width: 58px;
+  flex-shrink: 0;
+}
+
+.cl-co-item__img.is-mini {
+  width: 28px;
+  height: 34px;
+  border-radius: 7px;
+  margin-left: -10px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.cl-co-item__img.is-mini:first-child {
+  margin-left: 0;
+}
+
+.cl-co-item__img.is-mini img {
+  width: 22px;
+  height: 28px;
+}
+
 .cl-co-item__info {
   min-width: 0;
   display: flex;

@@ -17,6 +17,11 @@ export function createApp({ envOverrides = {}, razorpayClientFactory } = {}) {
 
   const app = express();
   app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
 
   // Strict origin allowlist header support when accessed directly across dev ports
   app.use('/api', (req, res, next) => {
@@ -42,13 +47,15 @@ export function createApp({ envOverrides = {}, razorpayClientFactory } = {}) {
 
   app.use('/api', createCheckoutRouter({ db, config, razorpayService }));
 
-  // Serve built SPA statically in production mode
+  // Serve built SPA statically in production mode (Express 5 compatible SPA fallback)
   const distDir = path.resolve(process.cwd(), 'dist');
   if (config.nodeEnv === 'production' && fs.existsSync(distDir)) {
     app.use(express.static(distDir));
-    app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/')) return next();
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.use((req, res, next) => {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api/')) {
+        return next();
+      }
+      return res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 

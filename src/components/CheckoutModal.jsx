@@ -3,12 +3,11 @@ import { FLAVORS } from '../data/flavors.js';
 import {
   formatInrFromPaise,
   INDIAN_STATES,
-  MAX_BUNDLE_QTY,
-  MIN_BUNDLE_QTY,
 } from '../../shared/catalogPricing.js';
 import { useSceneState } from '../hooks/useSceneState.js';
 import { sceneState, updateDiscreteState } from '../three/sceneState.js';
 import {
+  computeClientCartPreview,
   createOrUpdateOrder,
   fetchOrderById,
   initRazorpayOrder,
@@ -21,8 +20,7 @@ import {
 const selectCheckoutSlice = (s) => ({
   checkoutOpen: s.checkoutOpen,
   checkoutStep: s.checkoutStep,
-  buildPackSlots: s.buildPackSlots,
-  buildPackQuantity: s.buildPackQuantity,
+  cartItems: s.cartItems,
   checkoutCustomer: s.checkoutCustomer,
   checkoutConfig: s.checkoutConfig,
   checkoutQuote: s.checkoutQuote,
@@ -30,6 +28,54 @@ const selectCheckoutSlice = (s) => ({
   checkoutIdempotencyKey: s.checkoutIdempotencyKey,
   shopBagUrls: s.shopBagUrls,
 });
+
+function CheckoutOrderItemRow({ item, flavorMetaById, shopBagUrls }) {
+  const isPack3 = item.kind === 'pack3';
+  const leadMeta = flavorMetaById.get(item.flavorId);
+  const bagUrl = leadMeta ? shopBagUrls?.[leadMeta.flavorIdx] : null;
+
+  return (
+    <li key={item.key || item.flavorId} className={`cl-co-item ${isPack3 ? 'is-pack3' : ''}`}>
+      {isPack3 && Array.isArray(item.flavorIds) && item.flavorIds.length > 0 ? (
+        <span className="cl-co-item__pack-thumbs" aria-hidden="true">
+          {item.flavorIds.map((id) => {
+            const m = flavorMetaById.get(id);
+            const url = m ? shopBagUrls?.[m.flavorIdx] : null;
+            return (
+              <span
+                key={id}
+                className="cl-co-item__img is-mini"
+                style={{ '--accent': m?.flavor?.color || '#f2b705' }}
+              >
+                {url ? <img src={url} alt="" /> : <span>{m?.flavor?.name?.slice(0, 2) || 'L'}</span>}
+              </span>
+            );
+          })}
+        </span>
+      ) : (
+        <span
+          className="cl-co-item__img"
+          style={{ '--accent': leadMeta?.flavor?.color || '#f2b705' }}
+        >
+          {bagUrl ? <img src={bagUrl} alt={item.name} /> : <span>{item.skuCode}</span>}
+        </span>
+      )}
+
+      <div className="cl-co-item__info">
+        <strong>{item.name}</strong>
+        <span>
+          {isPack3
+            ? `${item.shortLabel} · Qty ${item.quantity} × ${formatInrFromPaise(item.unitPricePaise)} (Save ${formatInrFromPaise(item.lineDiscountPaise)})`
+            : `${item.weightGrams || 50}g · Qty ${item.quantity} × ${formatInrFromPaise(item.unitPricePaise)}`}
+        </span>
+      </div>
+
+      <span className="cl-co-item__amt">
+        {formatInrFromPaise(item.lineTotalPaise ?? item.lineSubtotalPaise)}
+      </span>
+    </li>
+  );
+}
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PIN_RE = /^[1-9][0-9]{5}$/;
@@ -75,8 +121,7 @@ export function CheckoutModal({ reducedMotion }) {
   const {
     checkoutOpen,
     checkoutStep,
-    buildPackSlots,
-    buildPackQuantity,
+    cartItems,
     checkoutCustomer,
     checkoutConfig,
     checkoutQuote,
@@ -95,20 +140,22 @@ export function CheckoutModal({ reducedMotion }) {
   const panelRef = useRef(null);
   const inFlightPaymentRef = useRef(false);
 
-  const normalizedSlots = useMemo(
-    () =>
-      [0, 1, 2].map((idx) => {
-        const val = Array.isArray(buildPackSlots) ? buildPackSlots[idx] : null;
-        return typeof val === 'string' ? val : null;
-      }),
-    [buildPackSlots]
+  const cartPreview = useMemo(
+    () => computeClientCartPreview(cartItems, checkoutConfig),
+    [cartItems, checkoutConfig]
   );
 
-  const hasCartItems = useMemo(() => normalizedSlots.some(Boolean), [normalizedSlots]);
-  const safeQty = Math.min(
-    MAX_BUNDLE_QTY,
-    Math.max(MIN_BUNDLE_QTY, Math.round(Number(buildPackQuantity) || 1))
+  const normalizedCartEntries = useMemo(
+    () =>
+      cartPreview.items.map((item) =>
+        item.kind === 'pack3'
+          ? { kind: 'pack3', flavorIds: item.flavorIds, quantity: item.quantity }
+          : { kind: 'single', flavorId: item.flavorId, quantity: item.quantity }
+      ),
+    [cartPreview.items]
   );
+
+  const hasCartItems = normalizedCartEntries.length > 0;
 
   const flavorMetaById = useMemo(() => {
     const map = new Map();
@@ -180,8 +227,7 @@ export function CheckoutModal({ reducedMotion }) {
       setFormBannerError(null);
       try {
         const quote = await requestOrderQuote({
-          selectionSlots: normalizedSlots,
-          packQuantity: safeQty,
+          cartItems: normalizedCartEntries,
         });
         updateDiscreteState({
           checkoutQuote: quote,
@@ -193,7 +239,7 @@ export function CheckoutModal({ reducedMotion }) {
         setBusyAction(null);
       }
     },
-    [hasCartItems, checkoutCustomer, normalizedSlots, safeQty]
+    [hasCartItems, checkoutCustomer, normalizedCartEntries]
   );
 
   const launchRazorpayCheckout = useCallback(
@@ -239,8 +285,8 @@ export function CheckoutModal({ reducedMotion }) {
               updateDiscreteState({
                 activeOrder: verifiedRes.order,
                 checkoutStep: 'confirmation',
-                buildPackSlots: [null, null, null],
-                buildPackQuantity: 1,
+                cartItems: [],
+                cartOpen: false,
                 checkoutIdempotencyKey: null,
               });
             } catch (err) {
@@ -361,8 +407,7 @@ export function CheckoutModal({ reducedMotion }) {
         `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
       const createdRes = await createOrUpdateOrder({
-        selectionSlots: normalizedSlots,
-        packQuantity: safeQty,
+        cartItems: normalizedCartEntries,
         customer: checkoutCustomer,
         idempotencyKey: idemKey,
       });
@@ -395,8 +440,7 @@ export function CheckoutModal({ reducedMotion }) {
   }, [
     hasCartItems,
     checkoutIdempotencyKey,
-    normalizedSlots,
-    safeQty,
+    normalizedCartEntries,
     checkoutCustomer,
     launchRazorpayCheckout,
   ]);
@@ -450,8 +494,8 @@ export function CheckoutModal({ reducedMotion }) {
         updateDiscreteState({
           activeOrder: res.order,
           checkoutStep: nextStep,
-          buildPackSlots: [null, null, null],
-          buildPackQuantity: 1,
+          cartItems: [],
+          cartOpen: false,
           checkoutIdempotencyKey: null,
         });
       } else {
@@ -569,7 +613,7 @@ export function CheckoutModal({ reducedMotion }) {
           <form className="cl-co-form" onSubmit={handleContinueToReview} noValidate>
             {!hasCartItems && (
               <div className="cl-co-alert is-warn" role="status">
-                Your 3-Pack cart is empty. Close this window and add at least one flavor first.
+                Your cart is empty. Close this window and add at least one flavor first.
               </div>
             )}
 
@@ -759,7 +803,7 @@ export function CheckoutModal({ reducedMotion }) {
 
             <footer className="cl-co-actions">
               <button type="button" className="cl-co-btn is-ghost" onClick={handleClose}>
-                Back to 3-Pack
+                Back to Cart
               </button>
               <button
                 type="submit"
@@ -805,39 +849,20 @@ export function CheckoutModal({ reducedMotion }) {
               <div className="cl-co-card__head">
                 <span className="tech-label">{checkoutQuote.bundleSummary.bundleName}</span>
                 <span className="tech-label cl-co-badge">
-                  QTY {checkoutQuote.bundleSummary.packQuantity}
+                  {checkoutQuote.bundleSummary.totalItemCount ?? checkoutQuote.items.length} ITEMS ·{' '}
+                  {checkoutQuote.bundleSummary.totalBagCount ?? checkoutQuote.items.length} BAGS
                 </span>
               </div>
 
               <ul className="cl-co-items">
-                {checkoutQuote.items.map((item) => {
-                  const meta = flavorMetaById.get(item.flavorId);
-                  const bagUrl = meta ? shopBagUrls?.[meta.flavorIdx] : null;
-                  return (
-                    <li key={item.flavorId} className="cl-co-item">
-                      <span
-                        className="cl-co-item__img"
-                        style={{ '--accent': meta?.flavor?.color || '#f2b705' }}
-                      >
-                        {bagUrl ? (
-                          <img src={bagUrl} alt={item.name} />
-                        ) : (
-                          <span>{item.skuCode}</span>
-                        )}
-                      </span>
-                      <div className="cl-co-item__info">
-                        <strong>{item.name}</strong>
-                        <span>
-                          Slot {item.slotNumber} · {item.weightGrams}g · Qty {item.quantity} ×{' '}
-                          {formatInrFromPaise(item.unitPricePaise)}
-                        </span>
-                      </div>
-                      <span className="cl-co-item__amt">
-                        {formatInrFromPaise(item.lineSubtotalPaise)}
-                      </span>
-                    </li>
-                  );
-                })}
+                {checkoutQuote.items.map((item) => (
+                  <CheckoutOrderItemRow
+                    key={item.key || item.flavorId}
+                    item={item}
+                    flavorMetaById={flavorMetaById}
+                    shopBagUrls={shopBagUrls}
+                  />
+                ))}
               </ul>
 
               <div className="cl-co-totals">
@@ -850,7 +875,7 @@ export function CheckoutModal({ reducedMotion }) {
                   <span>
                     {checkoutQuote.pricing.discountPaise > 0
                       ? `−${formatInrFromPaise(checkoutQuote.pricing.discountPaise)}`
-                      : '₹0 (Pick 3 unique flavors to save)'}
+                      : '₹0 (No 3-Pack bundles in cart)'}
                   </span>
                 </div>
                 <div className="cl-co-total-row">
@@ -1054,30 +1079,14 @@ export function CheckoutModal({ reducedMotion }) {
                   </span>
                 </div>
                 <ul className="cl-co-items">
-                  {activeOrder.items.map((item) => {
-                    const meta = flavorMetaById.get(item.flavorId);
-                    const bagUrl = meta ? shopBagUrls?.[meta.flavorIdx] : null;
-                    return (
-                      <li key={item.flavorId} className="cl-co-item">
-                        <span
-                          className="cl-co-item__img"
-                          style={{ '--accent': meta?.flavor?.color || '#f2b705' }}
-                        >
-                          {bagUrl ? <img src={bagUrl} alt={item.name} /> : <span>{item.skuCode}</span>}
-                        </span>
-                        <div className="cl-co-item__info">
-                          <strong>{item.name}</strong>
-                          <span>
-                            Slot {item.slotNumber} · Qty {item.quantity} ×{' '}
-                            {formatInrFromPaise(item.unitPricePaise)}
-                          </span>
-                        </div>
-                        <span className="cl-co-item__amt">
-                          {formatInrFromPaise(item.lineSubtotalPaise)}
-                        </span>
-                      </li>
-                    );
-                  })}
+                  {activeOrder.items.map((item) => (
+                    <CheckoutOrderItemRow
+                      key={item.key || item.flavorId}
+                      item={item}
+                      flavorMetaById={flavorMetaById}
+                      shopBagUrls={shopBagUrls}
+                    />
+                  ))}
                 </ul>
 
                 <div className="cl-co-totals">
@@ -1168,7 +1177,7 @@ export function CheckoutModal({ reducedMotion }) {
               <p>
                 {paymentErrorInfo?.message ||
                   activeOrder?.failureReason ||
-                  'Your payment did not succeed. Your 3-Pack items and customer details are still saved so you can retry cleanly.'}
+                  'Your payment did not succeed. Your cart items and customer details are still saved so you can retry cleanly.'}
               </p>
               {activeOrder && (
                 <p className="cl-co-pay-meta">

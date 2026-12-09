@@ -2,24 +2,23 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { FLAVORS, getOrderedFlavors } from '../data/flavors.js';
+import { formatInrFromPaise } from '../../shared/catalogPricing.js';
 import { ShopFlavorGarnish } from '../components/ShopFlavorGarnish.jsx';
 import { useSceneState } from '../hooks/useSceneState.js';
+import { computeClientCartPreview } from '../services/checkoutApi.js';
+import { removeCartItem, setCartOpen } from '../services/cartActions.js';
 import { sceneState, updateDiscreteState } from '../three/sceneState.js';
-import {
-  clearPackFeedback,
-  removeSharedPackSlot,
-  triggerSharedPackSelection,
-} from '../utils/productFlightAnimation.js';
+import { triggerSharedPackSelection } from '../utils/productFlightAnimation.js';
 
 gsap.registerPlugin(ScrollTrigger);
 
 const selectShopSlice = (s) => ({
   preloaderDone: s.preloaderPhase === 'done' || s.introCompleted,
   shopBagUrls: s.shopBagUrls,
-  buildPackSlots: s.buildPackSlots,
-  buildPackFlights: s.buildPackFlights,
-  packFeedback: s.packFeedback,
-  lastPackLanded: s.lastPackLanded,
+  cartItems: s.cartItems,
+  cartOpen: s.cartOpen,
+  lastCartEvent: s.lastCartEvent,
+  checkoutConfig: s.checkoutConfig,
   spotlightFlavorId: s.spotlightFlavorId,
   activeSection: s.activeSection,
   headerLight: s.headerLight,
@@ -42,20 +41,21 @@ function FallbackBagVector({ flavor }) {
   );
 }
 
-export function ShopSection({ reducedMotion = false, onViewPack }) {
+export function ShopSection({ reducedMotion = false }) {
   const {
     preloaderDone,
     shopBagUrls,
-    buildPackSlots,
-    buildPackFlights,
-    packFeedback,
-    lastPackLanded,
+    cartItems,
+    cartOpen,
+    lastCartEvent,
+    checkoutConfig,
     spotlightFlavorId,
     activeSection,
     headerLight,
   } = useSceneState(selectShopSlice);
 
   const [hoveredId, setHoveredId] = useState(null);
+  const [dismissedToastSeq, setDismissedToastSeq] = useState(0);
 
   const sectionRef = useRef(null);
   const headerRef = useRef(null);
@@ -64,33 +64,38 @@ export function ShopSection({ reducedMotion = false, onViewPack }) {
 
   const shopItems = useMemo(() => getOrderedFlavors(), []);
 
-  const normalizedSlots = useMemo(
-    () =>
-      [0, 1, 2].map((i) =>
-        Array.isArray(buildPackSlots) && typeof buildPackSlots[i] === 'string'
-          ? buildPackSlots[i]
-          : null
-      ),
-    [buildPackSlots]
+  const cartSummary = useMemo(
+    () => computeClientCartPreview(cartItems, checkoutConfig),
+    [cartItems, checkoutConfig]
   );
 
-  const reservedByFlavor = useMemo(() => {
+  const qtyByFlavorInCart = useMemo(() => {
     const map = new Map();
-    normalizedSlots.forEach((id, idx) => {
-      if (id) map.set(id, { slotIdx: idx, isCommitted: true });
+    cartSummary.items.forEach((line) => {
+      if (line.kind === 'single') {
+        map.set(line.flavorId, (map.get(line.flavorId) || 0) + line.quantity);
+      } else if (Array.isArray(line.flavorIds)) {
+        line.flavorIds.forEach((id) => {
+          map.set(id, (map.get(id) || 0) + line.quantity);
+        });
+      }
     });
-    if (buildPackFlights && typeof buildPackFlights === 'object') {
-      Object.entries(buildPackFlights).forEach(([slotIdxStr, id]) => {
-        if (id && !map.has(id)) {
-          map.set(id, { slotIdx: Number(slotIdxStr), isCommitted: false });
-        }
-      });
-    }
     return map;
-  }, [normalizedSlots, buildPackFlights]);
+  }, [cartSummary.items]);
 
-  const filledCount = normalizedSlots.filter(Boolean).length;
-  const reservedFull = reservedByFlavor.size >= 3;
+  const meterDotColors = useMemo(() => {
+    const dots = [];
+    for (const line of cartSummary.items) {
+      for (const fl of line.flavors) {
+        if (!dots.some((d) => d.id === fl.id)) {
+          dots.push({ id: fl.id, color: fl.color });
+        }
+        if (dots.length >= 3) break;
+      }
+      if (dots.length >= 3) break;
+    }
+    return dots;
+  }, [cartSummary.items]);
 
   useEffect(() => {
     const el = sectionRef.current;
@@ -252,69 +257,43 @@ export function ShopSection({ reducedMotion = false, onViewPack }) {
     card.style.setProperty('--bag-rot', '0deg');
   }, []);
 
-  // Active toast state synced cleanly with shared 3-Pack selections and feedback
+  // Active floating toast shown when Cart drawer is collapsed or on compact screens
   const activeToast = useMemo(() => {
-    if (packFeedback) {
-      const fbFlavor = packFeedback.flavorId
-        ? FLAVORS.find((f) => f.id === packFeedback.flavorId)
-        : null;
-      return {
-        isFeedback: true,
-        swatch: fbFlavor?.color || '#f2b705',
-        code: `${filledCount}/3`,
-        title: packFeedback.message,
-        desc:
-          packFeedback.type === 'full'
-            ? 'Remove a bag in Build Your 3 Pack below to swap.'
-            : 'Choose a different Lay’s flavor for your 3-pack.',
-        slotIdx: null,
-      };
-    }
+    if (cartSummary.items.length === 0) return null;
+    if (lastCartEvent?.seq && lastCartEvent.seq === dismissedToastSeq) return null;
 
-    let slotIdx = -1;
-    if (lastPackLanded?.flavorId) {
-      slotIdx = normalizedSlots.indexOf(lastPackLanded.flavorId);
-    }
-    if (slotIdx === -1) {
-      for (let i = normalizedSlots.length - 1; i >= 0; i--) {
-        if (normalizedSlots[i]) {
-          slotIdx = i;
-          break;
-        }
-      }
-    }
-    if (slotIdx === -1) return null;
+    const latestLine = cartSummary.items[cartSummary.items.length - 1];
+    if (!latestLine) return null;
 
-    const flavorId = normalizedSlots[slotIdx];
-    const item = shopItems.find((entry) => entry.flavor.id === flavorId);
-    if (!item) return null;
-
+    const fl = FLAVORS.find((f) => f.id === latestLine.flavorId) || FLAVORS[0];
     return {
-      isFeedback: false,
-      swatch: item.flavor.color,
-      code: `${filledCount}/3`,
-      title:
-        filledCount === 3
-          ? `${item.flavor.name.toUpperCase()} IN SLOT 0${slotIdx + 1} — 3-PACK READY!`
-          : `${item.flavor.name.toUpperCase()} IN SLOT 0${slotIdx + 1} (${filledCount}/3)`,
-      desc: item.flavor.tagline,
-      slotIdx,
-      flavorName: item.flavor.name,
+      seq: lastCartEvent?.seq || 1,
+      itemKey: latestLine.key,
+      swatch: fl?.color || '#f2b705',
+      code: `${cartSummary.totalItemCount}`,
+      title: `${latestLine.name.toUpperCase()} IN CART · ${formatInrFromPaise(
+        cartSummary.merchandiseTotalPaise
+      )}`,
+      desc:
+        cartSummary.totalItemCount > 1
+          ? `${cartSummary.totalItemCount} items ready in Cart — add any flavor or open Cart`
+          : fl.tagline,
+      flavorName: latestLine.name,
     };
-  }, [filledCount, lastPackLanded, normalizedSlots, packFeedback, shopItems]);
+  }, [cartSummary, lastCartEvent, dismissedToastSeq]);
 
   return (
     <section
       ref={sectionRef}
       id="section-shop"
-      className="shop-section"
+      className={`shop-section ${cartOpen ? 'is-cart-docked' : ''}`}
       aria-label="Grab a Bag Flavor Wall"
     >
       <div className="shop-container">
         <header ref={headerRef} className="shop-header">
           <div className="shop-header__left">
             <div className="tech-label shop-eyebrow shop-anim-head">
-              THE WALL — PICK A BAG, ANY BAG
+              THE WALL — PICK ANY FLAVORS
             </div>
             <h2 className="display-heading shop-heading shop-anim-head">
               <span>GRAB</span>
@@ -325,55 +304,51 @@ export function ShopSection({ reducedMotion = false, onViewPack }) {
           <div className="shop-header__right shop-anim-head">
             <button
               type="button"
-              className={`shop-pack-meter ${filledCount === 3 ? 'is-complete' : ''} ${
-                filledCount > 0 ? 'is-has-items' : ''
+              className={`shop-pack-meter ${cartSummary.totalItemCount > 0 ? 'is-has-items' : ''} ${
+                cartOpen ? 'is-complete' : ''
               }`}
-              onClick={() => onViewPack?.()}
-              aria-label={`View your 3-Pack selections (${filledCount} of 3 selected)`}
+              onClick={() => setCartOpen(!cartOpen, { fromUserClose: cartOpen })}
+              aria-expanded={cartOpen}
+              aria-label={`Open shopping cart (${cartSummary.totalItemCount} items)`}
               aria-live="polite"
             >
               <span className="shop-pack-meter__dots" aria-hidden="true">
-                {normalizedSlots.map((slotFlavorId, idx) => {
-                  const slotFlavor = slotFlavorId
-                    ? FLAVORS.find((f) => f.id === slotFlavorId)
-                    : null;
+                {[0, 1, 2].map((idx) => {
+                  const d = meterDotColors[idx] || null;
                   return (
                     <span
                       key={idx}
-                      className={`shop-pack-meter__dot ${slotFlavor ? 'is-filled' : ''}`}
-                      style={slotFlavor ? { backgroundColor: slotFlavor.color } : undefined}
+                      className={`shop-pack-meter__dot ${d ? 'is-filled' : ''}`}
+                      style={d ? { backgroundColor: d.color } : undefined}
                     />
                   );
                 })}
               </span>
               <span className="tech-label shop-pack-meter__label">
-                {filledCount === 3
-                  ? '3-PACK · 3/3 · REVIEW & CHECKOUT →'
-                  : filledCount > 0
-                    ? `3-PACK · ${filledCount}/3 · VIEW PACK →`
-                    : '3-PACK · 0/3'}
+                {cartSummary.totalItemCount > 0
+                  ? `CART · ${cartSummary.totalItemCount} ${
+                      cartSummary.totalItemCount === 1 ? 'ITEM' : 'ITEMS'
+                    } · ${formatInrFromPaise(cartSummary.merchandiseTotalPaise)} ${
+                      cartOpen ? '▾' : '→'
+                    }`
+                  : `CART · EMPTY · ${formatInrFromPaise(cartSummary.unitBagPaise)}/BAG`}
               </span>
             </button>
 
             <p className="shop-hint">
-              Click a packet or hit{' '}
+              Click any packet or{' '}
               <span className="shop-hint__icon" aria-hidden="true">
                 +
               </span>{' '}
-              to fly it into your 3-pack.
+              ({formatInrFromPaise(cartSummary.unitBagPaise)} each) to add unlimited flavors to Cart.
             </p>
           </div>
         </header>
 
         <div ref={gridRef} className="shop-grid" role="list">
           {shopItems.map(({ flavor, flavorIdx, displayIdx, displayCode }) => {
-            const reservation = reservedByFlavor.get(flavor.id);
-            const isSelected = Boolean(reservation?.isCommitted);
-            const isInFlight = Boolean(reservation && !reservation.isCommitted);
-            const isClaimed = isSelected || isInFlight;
-            const slotNumberLabel = reservation
-              ? `SLOT 0${reservation.slotIdx + 1}`
-              : null;
+            const qtyInCart = qtyByFlavorInCart.get(flavor.id) || 0;
+            const inCart = qtyInCart > 0;
             const isHovered = hoveredId === flavor.id;
             const bagUrl = shopBagUrls?.[flavorIdx];
             const isDarkInk = flavor.ink.toLowerCase() === '#171310';
@@ -384,10 +359,8 @@ export function ShopSection({ reducedMotion = false, onViewPack }) {
                 key={flavor.id}
                 role="listitem"
                 data-flavor-id={flavor.id}
-                className={`shop-card ${isClaimed ? 'is-selected' : ''} ${
-                  isInFlight ? 'is-flying' : ''
-                } ${isSpotlighted ? 'is-product-spotlight' : ''} ${
-                  !isClaimed && reservedFull ? 'is-pack-full' : ''
+                className={`shop-card ${inCart ? 'is-selected' : ''} ${
+                  isSpotlighted ? 'is-product-spotlight' : ''
                 } ${isHovered ? 'is-hovered' : ''} ${isDarkInk ? 'is-light-surface' : ''}`}
                 style={{
                   '--card-bg': flavor.color,
@@ -403,17 +376,12 @@ export function ShopSection({ reducedMotion = false, onViewPack }) {
                 <div className="shop-card__frame" aria-hidden="true" />
 
                 <div className="shop-card__surface">
-                  {/* Direct Product Surface / Packet Click -> Spotlight + Shared Fly-to-Selection */}
+                  {/* Direct Product Surface / Packet Click -> Spotlight + Shared Fly-to-Cart */}
                   <button
                     type="button"
                     className="shop-card__product-btn"
                     onClick={() => handlePackSelect(flavor.id, displayIdx, 'product')}
-                    aria-pressed={isClaimed}
-                    aria-label={
-                      isClaimed
-                        ? `${flavor.name}, already in ${slotNumberLabel}`
-                        : `Select ${flavor.name} packet for 3 pack`
-                    }
+                    aria-label={`Add ${flavor.name} (${formatInrFromPaise(cartSummary.unitBagPaise)}) to cart`}
                   >
                     <div className="shop-card__head">
                       <h3 className="shop-card__title">
@@ -457,54 +425,43 @@ export function ShopSection({ reducedMotion = false, onViewPack }) {
                   <div className="shop-card__foot">
                     <div className="shop-card__meta">
                       <span className="shop-card__index">{displayCode}</span>
-                      {slotNumberLabel && (
-                        <span className="shop-card__selected-tag">{slotNumberLabel}</span>
+                      {inCart ? (
+                        <span className="shop-card__selected-tag">
+                          IN CART ×{qtyInCart}
+                        </span>
+                      ) : (
+                        <span className="shop-card__price-tag">
+                          {formatInrFromPaise(cartSummary.unitBagPaise)}
+                        </span>
                       )}
                     </div>
 
                     <button
                       type="button"
-                      className={`shop-card__plus ${isClaimed ? 'is-active' : ''}`}
+                      className={`shop-card__plus ${inCart ? 'is-active' : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         handlePackSelect(flavor.id, displayIdx, 'plus');
                       }}
-                      aria-pressed={isClaimed}
                       aria-label={
-                        isClaimed
-                          ? `${flavor.name} selected in ${slotNumberLabel}`
-                          : `Add ${flavor.name} to 3 pack`
+                        inCart
+                          ? `Add another ${flavor.name} bag to cart (${qtyInCart} in cart)`
+                          : `Add ${flavor.name} to cart`
                       }
                     >
-                      {isClaimed ? (
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <polyline points="20 6 9 17 4 12" />
-                        </svg>
-                      ) : (
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.8"
-                          strokeLinecap="round"
-                          aria-hidden="true"
-                        >
-                          <line x1="12" y1="5" x2="12" y2="19" />
-                          <line x1="5" y1="12" x2="19" y2="12" />
-                        </svg>
-                      )}
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.8"
+                        strokeLinecap="round"
+                        aria-hidden="true"
+                      >
+                        <line x1="12" y1="5" x2="12" y2="19" />
+                        <line x1="5" y1="12" x2="19" y2="12" />
+                      </svg>
                     </button>
                   </div>
                 </div>
@@ -514,13 +471,9 @@ export function ShopSection({ reducedMotion = false, onViewPack }) {
         </div>
       </div>
 
-      {/* Shared Live Selection / Feedback Notification */}
-      {activeToast && activeSection === 'shop' && headerLight && (
-        <div
-          className={`shop-toast ${activeToast.isFeedback ? 'is-feedback' : ''}`}
-          role="status"
-          aria-live="polite"
-        >
+      {/* Compact Cart Summary Toast when Cart drawer is collapsed or on mobile */}
+      {activeToast && activeSection === 'shop' && headerLight && !cartOpen && (
+        <div className="shop-toast" role="status" aria-live="polite">
           <span
             className="shop-toast__swatch"
             style={{ backgroundColor: activeToast.swatch }}
@@ -533,28 +486,23 @@ export function ShopSection({ reducedMotion = false, onViewPack }) {
             </div>
             <div className="shop-toast__desc">{activeToast.desc}</div>
           </div>
-          {!activeToast.isFeedback && onViewPack && (
-            <button
-              type="button"
-              className="shop-toast__jump"
-              onClick={() => onViewPack()}
-            >
-              Review →
-            </button>
-          )}
+          <button
+            type="button"
+            className="shop-toast__jump"
+            onClick={() => setCartOpen(true)}
+          >
+            View Cart →
+          </button>
           <button
             type="button"
             className="shop-toast__remove"
-            onClick={() =>
-              activeToast.isFeedback
-                ? clearPackFeedback()
-                : removeSharedPackSlot(activeToast.slotIdx)
-            }
-            aria-label={
-              activeToast.isFeedback
-                ? 'Dismiss notification'
-                : `Remove ${activeToast.flavorName}`
-            }
+            onClick={() => {
+              setDismissedToastSeq(activeToast.seq);
+              if (cartSummary.totalItemCount === 1) {
+                removeCartItem(activeToast.itemKey);
+              }
+            }}
+            aria-label="Dismiss notification"
           >
             ✕
           </button>

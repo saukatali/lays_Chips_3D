@@ -1,6 +1,7 @@
 import gsap from 'gsap';
 import { MotionPathPlugin } from 'gsap/MotionPathPlugin';
 import { FLAVORS } from '../data/flavors.js';
+import { addPack3BundleToCart, addSingleBagToCart } from '../services/cartActions.js';
 import { sceneState, updateDiscreteState } from '../three/sceneState.js';
 
 gsap.registerPlugin(MotionPathPlugin);
@@ -9,7 +10,9 @@ const BAG_ASPECT = 390 / 540;
 const SLOT_COUNT = 3;
 const SLOT_ROTATIONS_DESKTOP = [-4.5, 0, 4.5];
 
-const activeFlightsByFlavor = new Map(); // flavorId -> { slotIdx, tl, cloneEl, removeResizeListener }
+const activeFlightsByFlavor = new Map(); // flightKey -> { slotIdx, tl, cloneEl, removeResizeListener }
+const lastShopClickTs = new Map();
+let shopFlightSeq = 0;
 let sharedFlyLayerEl = null;
 let feedbackTimeoutId = null;
 
@@ -206,8 +209,11 @@ function resolveDestinationTarget(slotIdx, sourceSection) {
   }
 
   const headerDot =
-    document.querySelector(`[data-header-pack-slot="${slotIdx}"]`) ||
-    document.querySelector('[data-header-pack-pill]');
+    sourceSection === 'shop'
+      ? document.querySelector('[data-header-pack-pill]') ||
+        document.querySelector('[data-header-pack-slot="0"]')
+      : document.querySelector(`[data-header-pack-slot="${slotIdx}"]`) ||
+        document.querySelector('[data-header-pack-pill]');
 
   if (headerDot) {
     const rect = headerDot.getBoundingClientRect();
@@ -282,8 +288,24 @@ function commitSlotArrival(flavorId, slotIdx, sourceSection, arrivedInSlot) {
   });
 }
 
+function commitShopCartArrival(flavorId) {
+  addSingleBagToCart(flavorId, 1, { openCart: true });
+  updateDiscreteState({
+    lastPackLanded: {
+      slotIdx: -1,
+      flavorId,
+      sourceSection: 'shop',
+      arrivedInSlot: false,
+      seq: Date.now(),
+    },
+    spotlightFlavorId:
+      sceneState.spotlightFlavorId === flavorId ? null : sceneState.spotlightFlavorId,
+  });
+}
+
 /**
- * Shared GSAP product flight orchestrator consumed by BOTH ShopSection and BuildPackSection.
+ * Shared GSAP product flight orchestrator consumed by BOTH ShopSection (unlimited cart)
+ * and BuildPackSection (3-slot 3-Pack builder).
  * Guarantees visible upward lift (~100-150px) -> curved upper trajectory -> synchronized landing.
  */
 export function triggerSharedPackSelection({
@@ -293,6 +315,7 @@ export function triggerSharedPackSelection({
   sourceSection = 'shop',
   triggerMode = 'plus',
   reducedMotion = false,
+  customPackFlavorIds = null,
 }) {
   logFlightDiag('click-received', {
     flavorId,
@@ -308,81 +331,125 @@ export function triggerSharedPackSelection({
     return false;
   }
   const flavor = FLAVORS[flavorIdx];
+  const isCartDestination = sourceSection === 'shop' || Array.isArray(customPackFlavorIds);
 
-  // 1. Prevent rapid re-clicks while this exact flavor is mid-flight
-  if (activeFlightsByFlavor.has(flavorId)) {
-    const active = activeFlightsByFlavor.get(flavorId);
-    showPackFeedback({
-      type: 'duplicate',
-      flavorId,
-      slotIdx: active.slotIdx,
-      message: `FLYING INTO SLOT 0${active.slotIdx + 1}`,
-    });
-    pulseCardWiggle(sourceCardEl, reducedMotion);
-    return false;
-  }
+  let slotIdx = null;
+  let flightKey = flavorId;
 
-  // 2. Block duplicates across committed slots
-  const existingSlotIdx = getReservedSlotForFlavor(flavorId);
-  if (existingSlotIdx !== -1) {
-    showPackFeedback({
-      type: 'duplicate',
-      flavorId,
-      slotIdx: existingSlotIdx,
-      message: `ALREADY IN SLOT 0${existingSlotIdx + 1}`,
-    });
-    pulseCardWiggle(sourceCardEl, reducedMotion);
+  if (isCartDestination) {
+    const nowTs = Date.now();
+    const prevClickTs = lastShopClickTs.get(flavorId) || 0;
+    if (nowTs - prevClickTs < 150) {
+      return false;
+    }
+    lastShopClickTs.set(flavorId, nowTs);
+    flightKey = `${Array.isArray(customPackFlavorIds) ? 'pack3' : 'shop'}:${flavorId}:${++shopFlightSeq}`;
+    clearPackFeedback();
+  } else {
+    // Build Your 3 Pack keeps its strict 3-unique-flavor bundle builder rules
+    if (activeFlightsByFlavor.has(flavorId)) {
+      const active = activeFlightsByFlavor.get(flavorId);
+      showPackFeedback({
+        type: 'duplicate',
+        flavorId,
+        slotIdx: active.slotIdx,
+        message: `FLYING INTO SLOT 0${active.slotIdx + 1}`,
+      });
+      pulseCardWiggle(sourceCardEl, reducedMotion);
+      return false;
+    }
 
-    if (!reducedMotion) {
-      const slotCard = document.querySelector(
-        `#section-build-pack [data-slot-index="${existingSlotIdx}"] .pack-slot__card`
-      );
-      if (slotCard) {
-        const sRect = slotCard.getBoundingClientRect();
-        if (sRect.bottom > 0 && sRect.top < window.innerHeight) {
-          gsap.killTweensOf(slotCard, 'scale');
-          gsap.fromTo(
-            slotCard,
-            { scale: 1 },
-            {
-              scale: 1.045,
-              duration: 0.16,
-              yoyo: true,
-              repeat: 1,
-              ease: 'power2.out',
-              clearProps: 'scale',
-            }
-          );
+    const existingSlotIdx = getReservedSlotForFlavor(flavorId);
+    if (existingSlotIdx !== -1) {
+      showPackFeedback({
+        type: 'duplicate',
+        flavorId,
+        slotIdx: existingSlotIdx,
+        message: `ALREADY IN SLOT 0${existingSlotIdx + 1}`,
+      });
+      pulseCardWiggle(sourceCardEl, reducedMotion);
+
+      if (!reducedMotion) {
+        const slotCard = document.querySelector(
+          `#section-build-pack [data-slot-index="${existingSlotIdx}"] .pack-slot__card`
+        );
+        if (slotCard) {
+          const sRect = slotCard.getBoundingClientRect();
+          if (sRect.bottom > 0 && sRect.top < window.innerHeight) {
+            gsap.killTweensOf(slotCard, 'scale');
+            gsap.fromTo(
+              slotCard,
+              { scale: 1 },
+              {
+                scale: 1.045,
+                duration: 0.16,
+                yoyo: true,
+                repeat: 1,
+                ease: 'power2.out',
+                clearProps: 'scale',
+              }
+            );
+          }
         }
       }
+      return false;
     }
-    return false;
+
+    slotIdx = findNextOpenSlotIndex();
+    if (slotIdx === -1) {
+      const hasPendingFlight = Object.keys(getNormalizedFlights()).length > 0;
+      showPackFeedback({
+        type: 'full',
+        flavorId,
+        slotIdx: null,
+        message: hasPendingFlight
+          ? '3 SLOTS CLAIMED — WAIT OR REMOVE ONE'
+          : '3/3 PACK COMPLETE — CLICK ADD 3-PACK OR REMOVE A SLOT',
+      });
+      pulseCardWiggle(sourceCardEl, reducedMotion);
+      return false;
+    }
+
+    clearPackFeedback();
   }
 
-  // 3. Allocate sequential open slot cleanly across concurrent flights
-  const slotIdx = findNextOpenSlotIndex();
-  if (slotIdx === -1) {
-    const hasPendingFlight = Object.keys(getNormalizedFlights()).length > 0;
-    showPackFeedback({
-      type: 'full',
-      flavorId,
-      slotIdx: null,
-      message: hasPendingFlight
-        ? '3 SLOTS CLAIMED — WAIT OR REMOVE ONE'
-        : '3/3 PACK COMPLETE — REMOVE A SLOT TO SWAP',
-    });
-    pulseCardWiggle(sourceCardEl, reducedMotion);
-    return false;
-  }
-
-  clearPackFeedback();
-
-  const target = resolveDestinationTarget(slotIdx, sourceSection);
-  const arrivedInSlot = target?.kind === 'slot-well';
+  const target = resolveDestinationTarget(
+    slotIdx ?? 0,
+    isCartDestination ? 'shop' : sourceSection
+  );
+  const arrivedInSlot = !isCartDestination && target?.kind === 'slot-well';
   const flyLayer = ensureFlyLayer();
 
   const srcRectPreview = sourceEl?.getBoundingClientRect?.() || null;
   const bagUrl = sceneState.shopBagUrls?.[flavorIdx] || null;
+
+  const commitArrival = () => {
+    if (Array.isArray(customPackFlavorIds)) {
+      addPack3BundleToCart(customPackFlavorIds, 1, { openCart: true });
+      updateDiscreteState({
+        buildPackSlots: [null, null, null],
+        buildPackFlights: {},
+        lastPackLanded: {
+          slotIdx: -1,
+          flavorId: customPackFlavorIds[0],
+          sourceSection: 'build',
+          arrivedInSlot: false,
+          seq: Date.now(),
+        },
+        packFeedback: {
+          type: 'bundle-added',
+          flavorId: null,
+          slotIdx: null,
+          message: 'CUSTOM 3-PACK ADDED TO CART! CRAFT ANOTHER BELOW',
+          ts: Date.now(),
+        },
+      });
+    } else if (sourceSection === 'shop') {
+      commitShopCartArrival(flavorId);
+    } else {
+      commitSlotArrival(flavorId, slotIdx, sourceSection, arrivedInSlot);
+    }
+  };
 
   logFlightDiag('source-and-destination', {
     flavorId,
@@ -418,18 +485,22 @@ export function triggerSharedPackSelection({
           ? 'missing-target'
           : 'missing-flyLayer',
     });
-    commitSlotArrival(flavorId, slotIdx, sourceSection, arrivedInSlot);
+    commitArrival();
     return true;
   }
 
   const calmMotion = Boolean(reducedMotion);
 
-  // Reserve slot synchronously before launching timeline
-  const nextFlights = { ...getNormalizedFlights(), [slotIdx]: flavorId };
-  updateDiscreteState({
-    buildPackFlights: nextFlights,
-    spotlightFlavorId: triggerMode === 'product' ? flavorId : sceneState.spotlightFlavorId,
-  });
+  // Reserve slot synchronously only for Build Your 3 Pack slot flights
+  if (!isCartDestination && slotIdx !== null) {
+    const nextFlights = { ...getNormalizedFlights(), [slotIdx]: flavorId };
+    updateDiscreteState({
+      buildPackFlights: nextFlights,
+      spotlightFlavorId: triggerMode === 'product' ? flavorId : sceneState.spotlightFlavorId,
+    });
+  } else if (triggerMode === 'product') {
+    updateDiscreteState({ spotlightFlavorId: flavorId });
+  }
 
   const srcRect = sourceEl.getBoundingClientRect();
   const { root: cloneEl, stage: stageEl, halo: haloEl } = createFlyingPacketNode(
@@ -527,10 +598,11 @@ export function triggerSharedPackSelection({
 
   let activeTweenOrTl = null;
   let settled = false;
+  let isResizingHandoff = false;
 
   const cleanupFlightRefs = () => {
     removeResizeListener();
-    activeFlightsByFlavor.delete(flavorId);
+    activeFlightsByFlavor.delete(flightKey);
     cloneEl.remove();
   };
 
@@ -551,19 +623,24 @@ export function triggerSharedPackSelection({
       scrollY: window.scrollY,
     });
     cleanupFlightRefs();
-    commitSlotArrival(flavorId, slotIdx, sourceSection, arrivedInSlot);
+    commitArrival();
   };
 
   const abortFlight = () => {
-    if (settled) return;
+    if (isResizingHandoff || settled) return;
     settled = true;
     logFlightDiag('aborted', { flavorId, slotIdx });
     cleanupFlightRefs();
-    releaseReservation(flavorId, slotIdx);
+    if (!isCartDestination && slotIdx !== null) {
+      releaseReservation(flavorId, slotIdx);
+    }
   };
 
   const onWindowResize = () => {
-    const refreshed = resolveDestinationTarget(slotIdx, sourceSection);
+    const refreshed = resolveDestinationTarget(
+      slotIdx ?? 0,
+      isCartDestination ? 'shop' : sourceSection
+    );
     if (!refreshed || !refreshed.rect.width) return;
     const newEndX = refreshed.rect.left + refreshed.rect.width * 0.5;
     const newEndY = refreshed.rect.top + refreshed.rect.height * 0.5;
@@ -575,7 +652,9 @@ export function triggerSharedPackSelection({
       0.22,
       activeTweenOrTl ? activeTweenOrTl.duration() - activeTweenOrTl.time() : 0.3
     );
+    isResizingHandoff = true;
     activeTweenOrTl?.kill();
+    isResizingHandoff = false;
 
     const resizeTl = gsap.timeline({ onComplete: finalizeArrival });
     resizeTl
@@ -598,7 +677,7 @@ export function triggerSharedPackSelection({
         0
       );
     activeTweenOrTl = resizeTl;
-    const entry = activeFlightsByFlavor.get(flavorId);
+    const entry = activeFlightsByFlavor.get(flightKey);
     if (entry) entry.tl = resizeTl;
   };
 
@@ -630,7 +709,7 @@ export function triggerSharedPackSelection({
   });
   activeTweenOrTl = tl;
 
-  activeFlightsByFlavor.set(flavorId, {
+  activeFlightsByFlavor.set(flightKey, {
     slotIdx,
     tl: activeTweenOrTl,
     cloneEl,
@@ -804,6 +883,25 @@ export function removeSharedPackSlot(slotIdx) {
     buildPackSlots: latest,
   });
   return removedId;
+}
+
+export function triggerBundleToCartFlight({
+  sourceEl = null,
+  flavorIds = [],
+  reducedMotion = false,
+}) {
+  const leadFlavorId = Array.isArray(flavorIds) && flavorIds.length === 3 ? flavorIds[1] || flavorIds[0] : null;
+  if (!leadFlavorId) return false;
+
+  return triggerSharedPackSelection({
+    flavorId: leadFlavorId,
+    sourceEl,
+    sourceCardEl: null,
+    sourceSection: 'shop',
+    triggerMode: 'plus',
+    reducedMotion,
+    customPackFlavorIds: flavorIds,
+  });
 }
 
 /**

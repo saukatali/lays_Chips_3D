@@ -20,6 +20,10 @@ import './styles/storm.css';
 import './styles/shop.css';
 import './styles/build-pack.css';
 import './styles/rack.css';
+import './styles/faq.css';
+import './styles/join.css';
+import './styles/footer.css';
+import './styles/cart.css';
 import './styles/checkout.css';
 
 import App from './App.jsx';

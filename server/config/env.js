@@ -34,6 +34,7 @@ export function loadServerConfig(overrides = {}) {
 
   const nodeEnv = (env.NODE_ENV || 'development').trim();
   const port = parseOptionalNonNegInt(env.PORT, { max: 65535 }) ?? 8787;
+  const host = (env.HOST || (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1')).trim();
   const clientOrigin = (env.CLIENT_ORIGIN || 'http://localhost:5173').trim();
   const dbPath =
     overrides.dbPath ||
@@ -86,6 +87,7 @@ export function loadServerConfig(overrides = {}) {
   return Object.freeze({
     nodeEnv,
     port,
+    host,
     clientOrigin,
     dbPath,
     paymentMode,

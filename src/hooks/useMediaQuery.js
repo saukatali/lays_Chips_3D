@@ -9,18 +9,34 @@ export function useMediaPreferences() {
     return matches;
   });
 
+  const [isCompactViewport, setIsCompactViewport] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(max-width: 1023px)').matches;
+  });
+
   useEffect(() => {
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onChange = () => {
-      setReducedMotion(mq.matches);
-      updateDiscreteState({ isReducedMotion: mq.matches });
+    const mqMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const mqCompact = window.matchMedia('(max-width: 1023px)');
+
+    const onMotionChange = () => {
+      setReducedMotion(mqMotion.matches);
+      updateDiscreteState({ isReducedMotion: mqMotion.matches });
     };
 
-    onChange();
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    const onCompactChange = () => {
+      setIsCompactViewport(mqCompact.matches);
+    };
+
+    onMotionChange();
+    onCompactChange();
+    mqMotion.addEventListener('change', onMotionChange);
+    mqCompact.addEventListener('change', onCompactChange);
+    return () => {
+      mqMotion.removeEventListener('change', onMotionChange);
+      mqCompact.removeEventListener('change', onCompactChange);
+    };
   }, []);
 
-  return { reducedMotion };
+  return { reducedMotion, isCompactViewport };
 }
 

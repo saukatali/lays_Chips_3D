@@ -178,6 +178,19 @@
   width: 100%;
   overflow: hidden;
   padding-top: var(--rail-y);
+  cursor: grab;
+  touch-action: pan-y;
+  outline: none;
+  user-select: none;
+}
+
+.rack-viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.rack-viewport:focus-visible {
+  outline: 2px solid var(--color-orange-cta);
+  outline-offset: 4px;
 }
 
 .rack-viewport::before,
@@ -208,7 +221,8 @@
   align-items: flex-start;
   gap: var(--bay-gap);
   width: max-content;
-  transform: translateX(calc(-1 * (var(--bay-pitch) * 2 + var(--bay-w) * 0.5)));
+  will-change: transform;
+  transform: translate3d(calc(-1 * (var(--bay-pitch) * 2 + var(--bay-w) * 0.5)), 0, 0);
 }
 
 /* Individual Hanging Station */
@@ -447,6 +461,7 @@
 }
 
 .rack-bay__pill {
+  appearance: none;
   margin-top: 2px;
   display: inline-flex;
   align-items: center;
@@ -461,7 +476,16 @@
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: rgba(22, 19, 17, 0.78);
+  cursor: pointer;
   user-select: none;
+  transition: transform 0.2s var(--ease-expo), background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.rack-bay__pill:hover {
+  transform: translateY(-1px);
+  border-color: rgba(22, 19, 17, 0.5);
+  background: var(--color-white);
+  color: var(--color-ink);
 }
 
 .rack-bay__pill.is-spotlight {
@@ -469,6 +493,12 @@
   background: var(--color-white);
   color: var(--color-ink);
   box-shadow: 0 6px 14px -8px rgba(22, 19, 17, 0.32);
+}
+
+.rack-bay__pill.is-tasted {
+  background: #178a3e;
+  border-color: #178a3e;
+  color: var(--color-white);
 }
 
 .rack-bay__pill-arrow {
@@ -486,6 +516,40 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: clamp(14px, 2.4vw, 32px);
+}
+
+.rack-ruler__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rack-arrow-btn {
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid rgba(22, 19, 17, 0.22);
+  background: rgba(255, 253, 248, 0.55);
+  color: var(--color-ink);
+  font-size: 0.95rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, opacity 0.18s ease;
+}
+
+.rack-arrow-btn:hover:not(:disabled) {
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+  color: var(--color-white);
+}
+
+.rack-arrow-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
 }
 
 .rack-ruler__counter {
@@ -509,6 +573,9 @@
   position: relative;
   width: 100%;
   padding: 6px 0 18px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
 }
 
 .rack-ruler__ticks {
@@ -534,14 +601,15 @@
 
 .rack-ruler__needle {
   position: absolute;
-  top: -7px;
-  left: 50%;
+  top: 0;
+  left: 25%;
   transform: translateX(-50%);
   width: 3px;
   height: 28px;
   border-radius: 2px;
   background: var(--color-orange-cta);
   box-shadow: 0 0 10px rgba(255, 71, 51, 0.45);
+  pointer-events: none;
 }
 
 .rack-ruler__tick-num {

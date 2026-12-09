@@ -2,13 +2,13 @@ import { createApp } from './app.js';
 
 const { app, db, config } = createApp();
 
-const server = app.listen(config.port, '127.0.0.1', () => {
+const server = app.listen(config.port, config.host, () => {
   const gatewayStatus = config.razorpay.configured
     ? `Razorpay ${config.paymentMode.toUpperCase()} mode active`
     : `Razorpay unconfigured (${config.razorpay.missingKeys.join(', ')})`;
 
   console.info(
-    `[CRUNCH-LAB API] Listening on http://127.0.0.1:${config.port} | DB: ${config.dbPath} | ${gatewayStatus}`
+    `[CRUNCH-LAB API] Listening on http://${config.host}:${config.port} | DB: ${config.dbPath} | ${gatewayStatus}`
   );
 });
 

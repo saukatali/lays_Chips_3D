@@ -503,3 +503,121 @@ test('14. Unconfigured merchant credentials never simulate a paid transaction', 
   }
 });
 
+test('15. Unlimited cart supports >3 singles with no fake bundle discount and mixed 3-Pack bundles', async () => {
+  // 6 individual Shop bags (1 each) -> ₹50 * 6 = ₹300, ₹0 bundle discount
+  const sixSinglesRes = await fetch(`${ctx.baseUrl}/api/checkout/quote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cartItems: [
+        { kind: 'single', flavorId: 'classic', quantity: 1 },
+        { kind: 'single', flavorId: 'sour-cream-onion', quantity: 1 },
+        { kind: 'single', flavorId: 'barbecue', quantity: 1 },
+        { kind: 'single', flavorId: 'salt-vinegar', quantity: 1 },
+        { kind: 'single', flavorId: 'flamin-hot', quantity: 1 },
+        { kind: 'single', flavorId: 'cheddar-sour-cream', quantity: 1 },
+      ],
+    }),
+  });
+  assert.equal(sixSinglesRes.status, 200);
+  const sixQuote = await sixSinglesRes.json();
+  assert.equal(sixQuote.items.length, 6);
+  assert.equal(sixQuote.bundleSummary.totalItemCount, 6);
+  assert.equal(sixQuote.pricing.subtotalPaise, 30000);
+  assert.equal(sixQuote.pricing.discountPaise, 0);
+  assert.equal(sixQuote.pricing.totalPaise, 30000);
+
+  // Mixed cart: 2x classic single (₹100) + 1x bbq single (₹50) + 2x custom 3-Pack bundle (₹240, ₹60 off ₹300)
+  // Subtotal = ₹100 + ₹50 + ₹300 = ₹450 | Discount = ₹60 | Total = ₹390
+  const mixedRes = await fetch(`${ctx.baseUrl}/api/orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cartItems: [
+        { kind: 'single', flavorId: 'classic', quantity: 2 },
+        { kind: 'single', flavorId: 'barbecue', quantity: 1 },
+        {
+          kind: 'pack3',
+          flavorIds: ['flamin-hot', 'salt-vinegar', 'all-dressed'],
+          quantity: 2,
+        },
+      ],
+      customer: VALID_CUSTOMER,
+      idempotencyKey: `idem_mixed_cart_${Date.now()}`,
+    }),
+  });
+  assert.equal(mixedRes.status, 201);
+  const mixedOrder = (await mixedRes.json()).order;
+  assert.equal(mixedOrder.items.length, 3);
+  assert.equal(mixedOrder.subtotalPaise, 45000);
+  assert.equal(mixedOrder.discountPaise, 6000);
+  assert.equal(mixedOrder.totalPaise, 39000);
+
+  // Reject duplicate flavor inside a pack3 entry
+  const badPackRes = await fetch(`${ctx.baseUrl}/api/checkout/quote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cartItems: [
+        { kind: 'pack3', flavorIds: ['classic', 'classic', 'barbecue'], quantity: 1 },
+      ],
+    }),
+  });
+  assert.equal(badPackRes.status, 400);
+
+  // Reject oversized single bag quantity (> 25)
+  const badQtyRes = await fetch(`${ctx.baseUrl}/api/checkout/quote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cartItems: [{ kind: 'single', flavorId: 'classic', quantity: 99 }],
+    }),
+  });
+  assert.equal(badQtyRes.status, 400);
+});
+
+test('16. Production Express 5 startup, SPA fallback, security headers, and zero secret exposure', async () => {
+  // Verify public config & health responses never expose secret credentials
+  const healthRes = await fetch(`${ctx.baseUrl}/api/health`);
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+  const healthText = await healthRes.text();
+  assert.ok(!healthText.includes(TEST_SECRET), 'Health must never expose keySecret');
+  assert.ok(!healthText.includes(TEST_WEBHOOK_SECRET), 'Health must never expose webhookSecret');
+
+  const cfgRes = await fetch(`${ctx.baseUrl}/api/checkout/config`);
+  assert.equal(cfgRes.status, 200);
+  const cfgText = await cfgRes.text();
+  assert.ok(!cfgText.includes(TEST_SECRET), 'Config must never expose keySecret');
+  assert.ok(!cfgText.includes(TEST_WEBHOOK_SECRET), 'Config must never expose webhookSecret');
+
+  // Boot Express app cleanly in NODE_ENV=production (verifies Express 5 SPA route syntax)
+  const prodTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunchlab-prod-test-'));
+  const prodSrv = await startTestServer(
+    {
+      dbPath: path.join(prodTmp, 'prod.sqlite'),
+      NODE_ENV: 'production',
+      PAYMENT_MODE: 'test',
+      RAZORPAY_KEY_ID: '',
+      RAZORPAY_KEY_SECRET: '',
+      RAZORPAY_WEBHOOK_SECRET: '',
+    },
+    { useMockGateway: false }
+  );
+
+  try {
+    const prodHealth = await fetch(`${prodSrv.baseUrl}/api/health`);
+    assert.equal(prodHealth.status, 200);
+    const spaFallback = await fetch(`${prodSrv.baseUrl}/some-client-route`);
+    if (fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html'))) {
+      assert.equal(spaFallback.status, 200);
+      assert.ok((await spaFallback.text()).includes('<div id="root">'));
+    }
+  } finally {
+    await prodSrv.close();
+    fs.rmSync(prodTmp, { recursive: true, force: true });
+  }
+});
+
+
+

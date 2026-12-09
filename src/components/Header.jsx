@@ -2,13 +2,16 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { LaysLogo } from '../assets/laysLogo.jsx';
 import { NAV_ITEMS } from '../data/navigation.js';
 import { FLAVORS } from '../data/flavors.js';
+import { computeCartSummary } from '../../shared/catalogPricing.js';
 import { useSceneState } from '../hooks/useSceneState.js';
+import { setCartOpen } from '../services/cartActions.js';
 import { updateDiscreteState } from '../three/sceneState.js';
 
 const selectHeaderSlice = (s) => ({
   activeSection: s.activeSection,
   soundEnabled: s.soundEnabled,
-  buildPackSlots: s.buildPackSlots,
+  cartItems: s.cartItems,
+  cartOpen: s.cartOpen,
   lastPackLanded: s.lastPackLanded,
   headerReady: s.heroHudVisible || s.preloaderPhase === 'done' || s.introCompleted,
   headerLight: s.headerLight,
@@ -18,22 +21,36 @@ export function Header({ onNavigate, onFirstDibs, lightTheme }) {
   const {
     activeSection,
     soundEnabled,
-    buildPackSlots,
+    cartItems,
+    cartOpen,
     lastPackLanded,
     headerReady,
     headerLight,
   } = useSceneState(selectHeaderSlice);
   const isLight = lightTheme ?? headerLight;
 
-  const [pulsingSlot, setPulsingSlot] = useState(null);
+  const [pulsingBadge, setPulsingBadge] = useState(false);
 
-  const slots = Array.isArray(buildPackSlots) ? buildPackSlots : [null, null, null];
-  const filledCount = slots.filter(Boolean).length;
+  const cartSummary = computeCartSummary(cartItems);
+  const totalCartCount = cartSummary.totalItemCount;
+
+  // Show up to 3 flavor color swatches in the header basket indicator
+  const dotColors = [];
+  for (const item of cartSummary.items) {
+    for (const fId of item.flavorIds) {
+      if (dotColors.length >= 3) break;
+      const fl = FLAVORS.find((f) => f.id === fId);
+      if (fl && !dotColors.some((d) => d.id === fl.id)) {
+        dotColors.push({ id: fl.id, color: fl.color });
+      }
+    }
+    if (dotColors.length >= 3) break;
+  }
 
   useEffect(() => {
     if (!lastPackLanded || lastPackLanded.arrivedInSlot !== false) return undefined;
-    setPulsingSlot(lastPackLanded.slotIdx);
-    const id = window.setTimeout(() => setPulsingSlot(null), 520);
+    setPulsingBadge(true);
+    const id = window.setTimeout(() => setPulsingBadge(false), 520);
     return () => window.clearTimeout(id);
   }, [lastPackLanded]);
 
@@ -118,10 +135,13 @@ export function Header({ onNavigate, onFirstDibs, lightTheme }) {
 
         <button
           type="button"
-          className={`pill-control ${pulsingSlot !== null ? 'is-pack-landing' : ''}`}
+          className={`pill-control ${pulsingBadge ? 'is-pack-landing' : ''} ${
+            cartOpen ? 'is-cart-open' : ''
+          }`}
           data-header-pack-pill="true"
-          onClick={() => onNavigate?.('build')}
-          aria-label={`3-Pack Progress: ${filledCount} of 3 flavors selected`}
+          onClick={() => setCartOpen(!cartOpen, { fromUserClose: cartOpen })}
+          aria-expanded={cartOpen}
+          aria-label={`Shopping Cart: ${totalCartCount} item${totalCartCount === 1 ? '' : 's'}`}
         >
           <svg
             width="14"
@@ -138,26 +158,24 @@ export function Header({ onNavigate, onFirstDibs, lightTheme }) {
             <path d="M9 10V6a3 3 0 0 1 6 0v4" />
           </svg>
           <span className="basket-dots" aria-hidden="true">
-            {[0, 1, 2].map((slot) => {
-              const flavorId = slots[slot];
-              const flavor =
-                typeof flavorId === 'string'
-                  ? FLAVORS.find((f) => f.id === flavorId)
-                  : null;
+            {[0, 1, 2].map((idx) => {
+              const dot = dotColors[idx] || null;
               return (
                 <span
-                  key={slot}
-                  data-header-pack-slot={slot}
-                  className={`basket-dot ${flavor ? 'is-filled' : ''} ${
-                    pulsingSlot === slot ? 'is-landing-pulse' : ''
+                  key={idx}
+                  data-header-pack-slot={idx}
+                  className={`basket-dot ${dot ? 'is-filled' : ''} ${
+                    pulsingBadge && idx === Math.min(2, Math.max(0, dotColors.length - 1))
+                      ? 'is-landing-pulse'
+                      : ''
                   }`}
-                  style={flavor ? { backgroundColor: flavor.color } : undefined}
+                  style={dot ? { backgroundColor: dot.color } : undefined}
                 />
               );
             })}
           </span>
           <span className="pill-control__count" aria-hidden="true">
-            {filledCount}/3
+            {totalCartCount}
           </span>
         </button>
 

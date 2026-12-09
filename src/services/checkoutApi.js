@@ -1,7 +1,8 @@
 import {
+  computeCartSummary,
   DEFAULT_PRICING_CONFIG,
-  MIN_BUNDLE_QTY,
   MAX_BUNDLE_QTY,
+  MIN_BUNDLE_QTY,
 } from '../../shared/catalogPricing.js';
 
 const RAZORPAY_SCRIPT_SRC = 'https://checkout.razorpay.com/v1/checkout.js';
@@ -38,27 +39,29 @@ export function fetchCheckoutConfig() {
   return apiJson('/api/checkout/config', { method: 'GET' });
 }
 
-export function requestOrderQuote({ selectionSlots, packQuantity }) {
+export function requestOrderQuote({ cartItems, selectionSlots, packQuantity }) {
+  const body = Array.isArray(cartItems)
+    ? { cartItems }
+    : { selectionSlots, packQuantity };
   return apiJson('/api/checkout/quote', {
     method: 'POST',
-    body: JSON.stringify({ selectionSlots, packQuantity }),
+    body: JSON.stringify(body),
   });
 }
 
 export function createOrUpdateOrder({
+  cartItems,
   selectionSlots,
   packQuantity,
   customer,
   idempotencyKey,
 }) {
+  const body = Array.isArray(cartItems)
+    ? { cartItems, customer, idempotencyKey }
+    : { selectionSlots, packQuantity, customer, idempotencyKey };
   return apiJson('/api/orders', {
     method: 'POST',
-    body: JSON.stringify({
-      selectionSlots,
-      packQuantity,
-      customer,
-      idempotencyKey,
-    }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -152,37 +155,33 @@ export function loadRazorpayCheckoutScript() {
 }
 
 /**
- * Computes client read-only preview figures before backend quote/order recalculates authoritatively.
+ * Computes client read-only preview figures for either the unlimited shared cart OR
+ * a 3-Pack slot selection before backend quote/order recalculates authoritatively.
  */
+export function computeClientCartPreview(cartItems, configData = null) {
+  return computeCartSummary(cartItems, configData?.pricing || DEFAULT_PRICING_CONFIG);
+}
+
 export function computeClientPreviewPricing(slots, packQuantity = 1, configData = null) {
   const safeSlots = Array.isArray(slots) ? slots.filter(Boolean) : [];
   const safeQty = Math.min(
     MAX_BUNDLE_QTY,
     Math.max(MIN_BUNDLE_QTY, Math.round(Number(packQuantity) || 1))
   );
-  const unitBagPaise = configData?.pricing?.unitBagPaise ?? DEFAULT_PRICING_CONFIG.unitBagPaise;
-  const pack3PricePaise =
-    configData?.pricing?.pack3PricePaise ?? DEFAULT_PRICING_CONFIG.pack3PricePaise;
-
-  const isComplete3Pack = safeSlots.length === 3;
-  const singlePackListPaise = unitBagPaise * safeSlots.length;
-  const perPackSavingsPaise = isComplete3Pack
-    ? Math.max(0, singlePackListPaise - pack3PricePaise)
-    : 0;
-  const subtotalPaise = singlePackListPaise * safeQty;
-  const discountPaise = perPackSavingsPaise * safeQty;
-  const merchandiseTotalPaise = Math.max(0, subtotalPaise - discountPaise);
-
+  const items =
+    safeSlots.length === 3
+      ? [{ kind: 'pack3', flavorIds: safeSlots, quantity: safeQty }]
+      : safeSlots.map((id) => ({ kind: 'single', flavorId: id, quantity: safeQty }));
+  const summary = computeCartSummary(items, configData?.pricing || DEFAULT_PRICING_CONFIG);
   return {
     bagCount: safeSlots.length,
     packQuantity: safeQty,
-    isComplete3Pack,
-    unitBagPaise,
-    pack3PricePaise,
-    perPackSavingsPaise,
-    subtotalPaise,
-    discountPaise,
-    merchandiseTotalPaise,
+    isComplete3Pack: safeSlots.length === 3,
+    unitBagPaise: summary.unitBagPaise,
+    pack3PricePaise: summary.pack3PricePaise,
+    perPackSavingsPaise: summary.perPackDiscountPaise,
+    subtotalPaise: summary.subtotalPaise,
+    discountPaise: summary.discountPaise,
+    merchandiseTotalPaise: summary.merchandiseTotalPaise,
   };
 }
-

@@ -80,6 +80,10 @@ export const sceneState = {
   statusLabel: 'SEALING THE BAG',
   soundEnabled: false,
   basket: [],
+  cartItems: [], // Single authoritative cart array: [{ key, kind: 'single'|'pack3', flavorId?, flavorIds?, quantity }]
+  cartOpen: false,
+  lastCartEvent: null, // { type: 'add'|'qty'|'remove'|'pack3'|'clear', key, name, seq }
+  cartDismissedOnShop: false,
   webglSupported: true,
   isReducedMotion: false,
   isMobile: false,

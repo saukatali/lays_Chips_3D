@@ -1,15 +1,20 @@
 import crypto from 'node:crypto';
 import {
+  buildPack3Key,
+  buildSingleKey,
+  computeCartSummary,
   CURRENCY_CODE,
   MAX_BUNDLE_QTY,
+  MAX_SINGLE_QTY,
   MAX_UNIQUE_SLOTS,
   MIN_BUNDLE_QTY,
   SKU_BY_ID,
 } from '../../shared/catalogPricing.js';
 
 /**
- * Validates incoming cart slots and bundle quantities strictly against the
- * server SKU catalog, ignoring any client-supplied price or total values.
+ * Validates incoming cart payloads (either unlimited mixed `cartItems` OR legacy
+ * `selectionSlots` + `packQuantity`) strictly against the server SKU catalog.
+ * Ignores any client-submitted prices, discounts, shipping, or totals.
  */
 export function validateAndPriceCart(payload, config) {
   if (!payload || typeof payload !== 'object') {
@@ -20,104 +25,218 @@ export function validateAndPriceCart(payload, config) {
     };
   }
 
-  const rawSlots = Array.isArray(payload.selectionSlots) ? payload.selectionSlots : [];
-  if (rawSlots.length > MAX_UNIQUE_SLOTS) {
-    return {
-      ok: false,
-      code: 'TOO_MANY_SLOTS',
-      message: `A 3-Pack allows at most ${MAX_UNIQUE_SLOTS} unique flavor slots.`,
-    };
-  }
+  const normalizedEntries = [];
 
-  // Validate pack quantity strictly as finite positive integer within bounds
-  const rawQty = payload.packQuantity ?? 1;
-  if (
-    typeof rawQty !== 'number' ||
-    !Number.isInteger(rawQty) ||
-    rawQty < MIN_BUNDLE_QTY ||
-    rawQty > MAX_BUNDLE_QTY
-  ) {
-    return {
-      ok: false,
-      code: 'INVALID_QUANTITY',
-      message: `Pack quantity must be a whole number between ${MIN_BUNDLE_QTY} and ${MAX_BUNDLE_QTY}.`,
-    };
-  }
+  if (Array.isArray(payload.cartItems)) {
+    const mergedByKey = new Map();
 
-  const seenIds = new Set();
-  const selectedItems = [];
+    for (let idx = 0; idx < payload.cartItems.length; idx += 1) {
+      const entry = payload.cartItems[idx];
+      if (!entry || typeof entry !== 'object') {
+        return {
+          ok: false,
+          code: 'INVALID_CART_ITEM',
+          message: `Cart item #${idx + 1} is malformed.`,
+        };
+      }
 
-  for (let idx = 0; idx < rawSlots.length; idx += 1) {
-    const flavorId = rawSlots[idx];
-    if (flavorId === null || flavorId === undefined || flavorId === '') continue;
-    if (typeof flavorId !== 'string') {
+      const kind = entry.kind === 'pack3' ? 'pack3' : 'single';
+      const rawQty = entry.quantity ?? 1;
+      const maxAllowedQty = kind === 'pack3' ? MAX_BUNDLE_QTY : MAX_SINGLE_QTY;
+
+      if (
+        typeof rawQty !== 'number' ||
+        !Number.isInteger(rawQty) ||
+        rawQty < MIN_BUNDLE_QTY ||
+        rawQty > maxAllowedQty
+      ) {
+        return {
+          ok: false,
+          code: 'INVALID_QUANTITY',
+          message: `Item quantity must be a whole number between ${MIN_BUNDLE_QTY} and ${maxAllowedQty}.`,
+        };
+      }
+
+      if (kind === 'pack3') {
+        const rawIds = Array.isArray(entry.flavorIds) ? entry.flavorIds : [];
+        if (rawIds.length !== MAX_UNIQUE_SLOTS) {
+          return {
+            ok: false,
+            code: 'INVALID_BUNDLE',
+            message: 'Each Custom 3-Pack bundle must contain exactly 3 flavors.',
+          };
+        }
+
+        const uniqueSet = new Set();
+        const cleanIds = [];
+        for (const id of rawIds) {
+          if (typeof id !== 'string' || !SKU_BY_ID.has(id.trim())) {
+            return {
+              ok: false,
+              code: 'UNKNOWN_SKU',
+              message: `Unknown flavor "${id}" inside 3-Pack bundle.`,
+            };
+          }
+          const clean = id.trim();
+          if (uniqueSet.has(clean)) {
+            return {
+              ok: false,
+              code: 'DUPLICATE_FLAVOR',
+              message: `Duplicate flavor "${SKU_BY_ID.get(clean).name}" is not allowed inside one 3-Pack bundle.`,
+            };
+          }
+          uniqueSet.add(clean);
+          cleanIds.push(clean);
+        }
+
+        const key = buildPack3Key(cleanIds);
+        const prev = mergedByKey.get(key);
+        const totalQty = (prev ? prev.quantity : 0) + rawQty;
+        if (totalQty > MAX_BUNDLE_QTY) {
+          return {
+            ok: false,
+            code: 'INVALID_QUANTITY',
+            message: `Bundle quantity cannot exceed ${MAX_BUNDLE_QTY}.`,
+          };
+        }
+        mergedByKey.set(key, { key, kind: 'pack3', flavorIds: cleanIds, quantity: totalQty });
+      } else {
+        const rawId = typeof entry.flavorId === 'string' ? entry.flavorId.trim() : '';
+        if (!rawId || !SKU_BY_ID.has(rawId)) {
+          return {
+            ok: false,
+            code: 'UNKNOWN_SKU',
+            message: `Unknown flavor product "${rawId}" is not available in catalog.`,
+          };
+        }
+
+        const key = buildSingleKey(rawId);
+        const prev = mergedByKey.get(key);
+        const totalQty = (prev ? prev.quantity : 0) + rawQty;
+        if (totalQty > MAX_SINGLE_QTY) {
+          return {
+            ok: false,
+            code: 'INVALID_QUANTITY',
+            message: `Quantity for ${SKU_BY_ID.get(rawId).name} cannot exceed ${MAX_SINGLE_QTY}.`,
+          };
+        }
+        mergedByKey.set(key, { key, kind: 'single', flavorId: rawId, quantity: totalQty });
+      }
+    }
+
+    normalizedEntries.push(...mergedByKey.values());
+  } else {
+    // Backward-compatible legacy 3-slot payload handling
+    const rawSlots = Array.isArray(payload.selectionSlots) ? payload.selectionSlots : [];
+    if (rawSlots.length > MAX_UNIQUE_SLOTS) {
       return {
         ok: false,
-        code: 'INVALID_SKU',
-        message: `Slot ${idx + 1} contains an invalid product identifier.`,
+        code: 'TOO_MANY_SLOTS',
+        message: `A 3-Pack allows at most ${MAX_UNIQUE_SLOTS} unique flavor slots.`,
       };
     }
 
-    const cleanId = flavorId.trim();
-    const sku = SKU_BY_ID.get(cleanId);
-    if (!sku) {
+    const rawQty = payload.packQuantity ?? 1;
+    if (
+      typeof rawQty !== 'number' ||
+      !Number.isInteger(rawQty) ||
+      rawQty < MIN_BUNDLE_QTY ||
+      rawQty > MAX_BUNDLE_QTY
+    ) {
       return {
         ok: false,
-        code: 'UNKNOWN_SKU',
-        message: `Unknown flavor product "${cleanId}" is not available in catalog.`,
+        code: 'INVALID_QUANTITY',
+        message: `Pack quantity must be a whole number between ${MIN_BUNDLE_QTY} and ${MAX_BUNDLE_QTY}.`,
       };
     }
 
-    if (seenIds.has(cleanId)) {
-      return {
-        ok: false,
-        code: 'DUPLICATE_FLAVOR',
-        message: `Flavor "${sku.name}" is duplicated in pack slots. Unique flavors are required.`,
-      };
+    const seenIds = new Set();
+    const chosenIds = [];
+    for (let idx = 0; idx < rawSlots.length; idx += 1) {
+      const flavorId = rawSlots[idx];
+      if (flavorId === null || flavorId === undefined || flavorId === '') continue;
+      if (typeof flavorId !== 'string') {
+        return {
+          ok: false,
+          code: 'INVALID_SKU',
+          message: `Slot ${idx + 1} contains an invalid product identifier.`,
+        };
+      }
+      const cleanId = flavorId.trim();
+      const sku = SKU_BY_ID.get(cleanId);
+      if (!sku) {
+        return {
+          ok: false,
+          code: 'UNKNOWN_SKU',
+          message: `Unknown flavor product "${cleanId}" is not available in catalog.`,
+        };
+      }
+      if (seenIds.has(cleanId)) {
+        return {
+          ok: false,
+          code: 'DUPLICATE_FLAVOR',
+          message: `Flavor "${sku.name}" is duplicated in pack slots. Unique flavors are required.`,
+        };
+      }
+      seenIds.add(cleanId);
+      chosenIds.push(cleanId);
     }
 
-    seenIds.add(cleanId);
-    selectedItems.push({
-      slotIndex: idx,
-      slotNumber: `0${idx + 1}`,
-      flavorId: sku.id,
-      skuCode: sku.code,
-      name: sku.name,
-      weightGrams: sku.weightGrams,
-      quantity: rawQty,
-      unitPricePaise: config.pricing.unitBagPaise,
-      lineSubtotalPaise: config.pricing.unitBagPaise * rawQty,
-    });
+    if (chosenIds.length === MAX_UNIQUE_SLOTS) {
+      normalizedEntries.push({
+        key: buildPack3Key(chosenIds),
+        kind: 'pack3',
+        flavorIds: chosenIds,
+        quantity: rawQty,
+      });
+    } else {
+      chosenIds.forEach((id) => {
+        normalizedEntries.push({
+          key: buildSingleKey(id),
+          kind: 'single',
+          flavorId: id,
+          quantity: rawQty,
+        });
+      });
+    }
   }
 
-  if (selectedItems.length === 0) {
+  if (normalizedEntries.length === 0) {
     return {
       ok: false,
       code: 'EMPTY_CART',
-      message: 'Your selection is empty. Pick at least one Lay\'s flavor before checking out.',
+      message: 'Your cart is empty. Pick at least one Lay\'s flavor before checking out.',
     };
   }
 
-  const isComplete3Pack = selectedItems.length === MAX_UNIQUE_SLOTS;
-  const singlePackListPaise = config.pricing.unitBagPaise * selectedItems.length;
-  const bundleUnitPricePaise = isComplete3Pack
-    ? config.pricing.pack3PricePaise
-    : singlePackListPaise;
-  const perPackDiscountPaise = isComplete3Pack
-    ? Math.max(0, singlePackListPaise - config.pricing.pack3PricePaise)
-    : 0;
+  const summary = computeCartSummary(normalizedEntries, config.pricing);
 
-  const subtotalPaise = singlePackListPaise * rawQty;
-  const discountPaise = perPackDiscountPaise * rawQty;
-  const merchandiseTotalPaise = Math.max(0, subtotalPaise - discountPaise);
+  // Format persisted order line items cleanly for Review, SQLite, and Confirmation views
+  const orderItems = summary.items.map((line, index) => ({
+    key: line.key,
+    kind: line.kind,
+    slotIndex: index,
+    slotNumber: line.kind === 'pack3' ? '3PK' : `0${index + 1}`,
+    flavorId: line.flavorId,
+    flavorIds: line.flavorIds,
+    skuCode: line.skuCode,
+    name: line.name,
+    shortLabel: line.shortLabel,
+    weightGrams: line.weightGrams,
+    quantity: line.quantity,
+    unitPricePaise: line.unitPricePaise,
+    unitComparePaise: line.unitComparePaise,
+    lineSubtotalPaise: line.lineSubtotalPaise,
+    lineDiscountPaise: line.lineDiscountPaise,
+    lineTotalPaise: line.lineTotalPaise,
+  }));
 
-  // Configurable shipping rule — never invent an arbitrary fee when unconfigured
   let shippingPaise = 0;
   let shippingStatus = 'UNCONFIGURED';
   if (config.shipping.configured) {
     if (
       config.shipping.freeThresholdPaise !== null &&
-      merchandiseTotalPaise >= config.shipping.freeThresholdPaise
+      summary.merchandiseTotalPaise >= config.shipping.freeThresholdPaise
     ) {
       shippingPaise = 0;
       shippingStatus = 'FREE_THRESHOLD';
@@ -127,36 +246,43 @@ export function validateAndPriceCart(payload, config) {
     }
   }
 
-  // Configurable tax rule (e.g. GST basis points) — ₹0 & explicit status when unconfigured
   let taxPaise = 0;
   let taxStatus = 'UNCONFIGURED';
   if (config.tax.configured) {
-    taxPaise = Math.round((merchandiseTotalPaise * config.tax.rateBps) / 10000);
+    taxPaise = Math.round((summary.merchandiseTotalPaise * config.tax.rateBps) / 10000);
     taxStatus = 'APPLIED';
   }
 
-  const totalPaise = merchandiseTotalPaise + shippingPaise + taxPaise;
+  const totalPaise = summary.merchandiseTotalPaise + shippingPaise + taxPaise;
 
   const bundleSummary = {
-    bundleType: isComplete3Pack ? 'CUSTOM_3_PACK' : 'CURATED_SELECTION',
-    bundleName: isComplete3Pack
-      ? `Custom 3-Pack (${selectedItems.map((i) => i.name).join(' + ')})`
-      : `Selected Flavor Bags (${selectedItems.length}/3)`,
-    uniqueFlavorCount: selectedItems.length,
-    isComplete3Pack,
-    packQuantity: rawQty,
-    totalBagCount: selectedItems.length * rawQty,
+    bundleType:
+      summary.pack3BundleCount > 0 && summary.singleItemCount > 0
+        ? 'MIXED_CART'
+        : summary.pack3BundleCount > 0
+          ? 'CUSTOM_3_PACK'
+          : 'INDIVIDUAL_BAGS',
+    bundleName:
+      summary.pack3BundleCount > 0 && summary.singleItemCount === 0 && summary.items.length === 1
+        ? summary.items[0].name
+        : `Crunch Lab Order (${summary.totalItemCount} item${summary.totalItemCount === 1 ? '' : 's'} · ${summary.totalBagCount} bags)`,
+    totalItemCount: summary.totalItemCount,
+    totalBagCount: summary.totalBagCount,
+    singleItemCount: summary.singleItemCount,
+    pack3BundleCount: summary.pack3BundleCount,
+    uniqueFlavorCount: summary.items.length,
+    isComplete3Pack: summary.pack3BundleCount > 0,
+    packQuantity: summary.totalItemCount,
     unitBagPricePaise: config.pricing.unitBagPaise,
-    bundleUnitPricePaise,
-    perPackDiscountPaise,
+    bundleUnitPricePaise: config.pricing.pack3PricePaise,
+    perPackDiscountPaise: summary.perPackDiscountPaise,
   };
 
   const cartHash = crypto
     .createHash('sha256')
     .update(
       JSON.stringify({
-        items: selectedItems.map((i) => ({ s: i.slotIndex, id: i.flavorId })),
-        packQuantity: rawQty,
+        items: orderItems.map((i) => ({ k: i.key, q: i.quantity })),
         totalPaise,
       })
     )
@@ -165,12 +291,12 @@ export function validateAndPriceCart(payload, config) {
   return {
     ok: true,
     currency: CURRENCY_CODE,
-    items: selectedItems,
+    items: orderItems,
     bundleSummary,
     pricing: {
-      subtotalPaise,
-      discountPaise,
-      merchandiseTotalPaise,
+      subtotalPaise: summary.subtotalPaise,
+      discountPaise: summary.discountPaise,
+      merchandiseTotalPaise: summary.merchandiseTotalPaise,
       shipping: {
         configured: config.shipping.configured,
         status: shippingStatus,
@@ -189,4 +315,3 @@ export function validateAndPriceCart(payload, config) {
     cartHash,
   };
 }
-

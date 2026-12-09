@@ -2,19 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { FLAVORS, getOrderedFlavors } from '../data/flavors.js';
-import {
-  formatInrFromPaise,
-  MAX_BUNDLE_QTY,
-  MIN_BUNDLE_QTY,
-} from '../../shared/catalogPricing.js';
+import { formatInrFromPaise } from '../../shared/catalogPricing.js';
 import { useSceneState } from '../hooks/useSceneState.js';
 import { sceneState, updateDiscreteState } from '../three/sceneState.js';
 import {
-  computeClientPreviewPricing,
+  computeClientCartPreview,
   fetchCheckoutConfig,
 } from '../services/checkoutApi.js';
+import { setCartOpen } from '../services/cartActions.js';
 import {
   removeSharedPackSlot,
+  triggerBundleToCartFlight,
   triggerSharedPackSelection,
 } from '../utils/productFlightAnimation.js';
 
@@ -34,7 +32,7 @@ const selectBuildSlice = (s) => ({
   lastPackLanded: s.lastPackLanded,
   spotlightFlavorId: s.spotlightFlavorId,
   shopBagUrls: s.shopBagUrls,
-  buildPackQuantity: s.buildPackQuantity,
+  cartItems: s.cartItems,
   checkoutConfig: s.checkoutConfig,
 });
 
@@ -74,7 +72,7 @@ export function BuildPackSection({ reducedMotion }) {
     lastPackLanded,
     spotlightFlavorId,
     shopBagUrls,
-    buildPackQuantity,
+    cartItems,
     checkoutConfig,
   } = useSceneState(selectBuildSlice);
 
@@ -146,19 +144,15 @@ export function BuildPackSection({ reducedMotion }) {
     };
   }, [checkoutConfig]);
 
-  const safePackQty = Math.min(
-    MAX_BUNDLE_QTY,
-    Math.max(MIN_BUNDLE_QTY, Math.round(Number(buildPackQuantity) || 1))
+  const cartPreview = useMemo(
+    () => computeClientCartPreview(cartItems, checkoutConfig),
+    [cartItems, checkoutConfig]
   );
 
-  const previewPricing = useMemo(
-    () => computeClientPreviewPricing(normalizedSlots, safePackQty, checkoutConfig),
-    [normalizedSlots, safePackQty, checkoutConfig]
-  );
-
+  const pack3PriceFormatted = formatInrFromPaise(cartPreview.pack3PricePaise);
   const bundleSavePaise = Math.max(
     0,
-    previewPricing.unitBagPaise * 3 - previewPricing.pack3PricePaise
+    cartPreview.unitBagPaise * 3 - cartPreview.pack3PricePaise
   );
   const bundleSaveFormatted = formatInrFromPaise(bundleSavePaise);
 
@@ -642,42 +636,10 @@ export function BuildPackSection({ reducedMotion }) {
 
   const footerPrimaryLabel =
     filledCount === 0
-      ? 'PICK A FLAVOR TO CHECKOUT'
+      ? 'PICK 3 FLAVORS FOR 3-PACK'
       : isComplete
-        ? 'CHECKOUT 3-PACK'
-        : `CHECKOUT ${filledCount}/3 SELECTED`;
-
-  const handleAdjustQuantity = useCallback(
-    (delta) => {
-      const nextQty = Math.min(
-        MAX_BUNDLE_QTY,
-        Math.max(MIN_BUNDLE_QTY, safePackQty + delta)
-      );
-      updateDiscreteState({ buildPackQuantity: nextQty });
-    },
-    [safePackQty]
-  );
-
-  const handleSwapSlot = useCallback(
-    (e, slotIdx) => {
-      handleRemoveSlot(e, slotIdx);
-      updateDiscreteState({
-        packFeedback: {
-          type: 'swap',
-          flavorId: null,
-          slotIdx,
-          message: `PICK REPLACEMENT FOR SLOT 0${slotIdx + 1}`,
-          ts: Date.now(),
-        },
-      });
-      handleEmptySlotClick();
-      const firstUnselected = pickerRef.current?.querySelector(
-        '.bp-picker-card:not(.is-selected) .bp-picker-card__product-btn'
-      );
-      firstUnselected?.focus?.({ preventScroll: true });
-    },
-    [handleRemoveSlot, handleEmptySlotClick]
-  );
+        ? 'ADD 3-PACK TO CART'
+        : `PICK ${remainingCount} MORE FOR 3-PACK`;
 
   const handleClearAllSlots = useCallback(() => {
     if (completionTlRef.current) {
@@ -686,40 +648,44 @@ export function BuildPackSection({ reducedMotion }) {
     }
     updateDiscreteState({
       buildPackSlots: [null, null, null],
-      buildPackQuantity: 1,
       packFeedback: null,
       spotlightFlavorId: null,
     });
   }, []);
 
-  const handleProceedToCheckout = useCallback(() => {
-    if (filledCount === 0) {
+  const handleAddBundleToCart = useCallback(() => {
+    if (!isComplete) {
       updateDiscreteState({
         packFeedback: {
           type: 'full',
           flavorId: null,
           slotIdx: -1,
-          message: 'ADD AT LEAST ONE FLAVOR BEFORE CHECKOUT',
+          message:
+            filledCount === 0
+              ? 'PICK 3 UNIQUE FLAVORS ON THE LEFT TO BUILD A 3-PACK'
+              : `PICK ${remainingCount} MORE FLAVOR${remainingCount === 1 ? '' : 'S'} TO COMPLETE 3-PACK`,
           ts: Date.now(),
         },
       });
+      handleEmptySlotClick();
+      const firstUnselected = pickerRef.current?.querySelector(
+        '.bp-picker-card:not(.is-selected) .bp-picker-card__product-btn'
+      );
+      firstUnselected?.focus?.({ preventScroll: true });
       return;
     }
 
-    const activeOrderAlreadyPaid = sceneState.activeOrder?.paymentStatus === 'PAID';
-    const nextIdemKey =
-      !activeOrderAlreadyPaid && sceneState.checkoutIdempotencyKey
-        ? sceneState.checkoutIdempotencyKey
-        : `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const sourceEl =
+      arenaRef.current?.querySelector('.pack-slot[data-slot-index="1"] .pack-slot__bag-img') ||
+      arenaRef.current?.querySelector('.pack-slot.is-filled .pack-slot__bag-img') ||
+      arenaRef.current;
 
-    updateDiscreteState({
-      checkoutIdempotencyKey: nextIdemKey,
-      checkoutOpen: true,
-      checkoutStep: 'customer',
-      checkoutQuote: null,
-      activeOrder: activeOrderAlreadyPaid ? null : sceneState.activeOrder,
+    triggerBundleToCartFlight({
+      sourceEl,
+      flavorIds: normalizedSlots,
+      reducedMotion,
     });
-  }, [filledCount]);
+  }, [filledCount, handleEmptySlotClick, isComplete, normalizedSlots, reducedMotion, remainingCount]);
 
   return (
     <section
@@ -1107,194 +1073,59 @@ export function BuildPackSection({ reducedMotion }) {
             </div>
 
             <div className="bp-tray-footer bp-anim-up">
-              {/* Selected Items & Price Summary Panel */}
-              <div className="bp-selected-panel" aria-label="Selected items summary">
-                <div className="bp-selected-panel__head">
-                  <div className="bp-selected-panel__heading-group">
-                    <span className="tech-label bp-selected-panel__title">
-                      SELECTED ITEMS · {filledCount}/3
-                    </span>
-                    {isComplete && (
-                      <span className="tech-label bp-selected-panel__bundle-pill">
-                        3-PACK SAVES {bundleSaveFormatted}
-                      </span>
-                    )}
-                  </div>
-
-                  {filledCount > 0 && (
-                    <div className="bp-selected-panel__controls">
-                      <button
-                        type="button"
-                        className="bp-selected-clear-btn"
-                        onClick={handleClearAllSlots}
-                        aria-label="Clear all selected flavors"
-                      >
-                        Clear
-                      </button>
-                      <div className="bp-qty-stepper" aria-label="Bundle quantity">
-                        <button
-                          type="button"
-                          className="bp-qty-stepper__btn"
-                          onClick={() => handleAdjustQuantity(-1)}
-                          disabled={safePackQty <= MIN_BUNDLE_QTY}
-                          aria-label="Decrease pack quantity"
-                        >
-                          −
-                        </button>
-                        <span className="bp-qty-stepper__val" data-bp-qty={safePackQty}>
-                          QTY {safePackQty}
-                        </span>
-                        <button
-                          type="button"
-                          className="bp-qty-stepper__btn"
-                          onClick={() => handleAdjustQuantity(1)}
-                          disabled={safePackQty >= MAX_BUNDLE_QTY}
-                          aria-label="Increase pack quantity"
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {filledCount > 0 ? (
-                  <>
-                    <ul className="bp-selected-list">
-                      {SLOTS.map((slot, idx) => {
-                        const slotFlavorId = normalizedSlots[idx];
-                        const entry = slotFlavorId ? flavorById.get(slotFlavorId) : null;
-                        if (!entry) return null;
-                        const bagUrl = shopBagUrls?.[entry.flavorIdx] || null;
-                        const lineTotalPaise = previewPricing.unitBagPaise * safePackQty;
-                        return (
-                          <li
-                            key={slot.key}
-                            className="bp-selected-item"
-                            style={{ '--item-accent': entry.flavor.color }}
-                          >
-                            <span className="bp-selected-item__thumb">
-                              {bagUrl ? (
-                                <img src={bagUrl} alt={entry.flavor.name} draggable="false" />
-                              ) : (
-                                <span>{slot.number}</span>
-                              )}
-                            </span>
-                            <span className="bp-selected-item__meta">
-                              <span className="bp-selected-item__name">{entry.flavor.name}</span>
-                              <span className="tech-label bp-selected-item__sub">
-                                {slot.label} · Unit {formatInrFromPaise(previewPricing.unitBagPaise)}{' '}
-                                · Qty {safePackQty}
-                              </span>
-                            </span>
-                            <span className="bp-selected-item__price">
-                              {formatInrFromPaise(lineTotalPaise)}
-                            </span>
-                            <div className="bp-selected-item__actions">
-                              <button
-                                type="button"
-                                className="bp-selected-item__swap"
-                                onClick={(e) => handleSwapSlot(e, idx)}
-                                aria-label={`Change flavor in ${slot.label}`}
-                                title={`Change flavor in ${slot.label}`}
-                              >
-                                <svg
-                                  width="11"
-                                  height="11"
-                                  viewBox="0 0 24 24"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  strokeWidth="2.4"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  aria-hidden="true"
-                                >
-                                  <polyline points="17 1 21 5 17 9" />
-                                  <path d="M3 11V9a4 4 0 0 1 4-4h14" />
-                                  <polyline points="7 23 3 19 7 15" />
-                                  <path d="M21 13v2a4 4 0 0 1-4 4H3" />
-                                </svg>
-                              </button>
-                              <button
-                                type="button"
-                                className="bp-selected-item__remove"
-                                onClick={(e) => handleRemoveSlot(e, idx)}
-                                aria-label={`Remove ${entry.flavor.name} from summary`}
-                                title={`Remove ${entry.flavor.name}`}
-                              >
-                                ×
-                              </button>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-
-                    <div className="bp-selected-breakdown">
-                      <div className="bp-selected-row">
-                        <span>
-                          Subtotal ({filledCount * safePackQty} bag
-                          {filledCount * safePackQty === 1 ? '' : 's'})
-                        </span>
-                        <span>{formatInrFromPaise(previewPricing.subtotalPaise)}</span>
-                      </div>
-                      {previewPricing.discountPaise > 0 ? (
-                        <div className="bp-selected-row is-discount">
-                          <span>3-Pack Bundle Discount</span>
-                          <span>−{formatInrFromPaise(previewPricing.discountPaise)}</span>
-                        </div>
-                      ) : (
-                        <div className="bp-selected-row is-hint">
-                          <span>
-                            Add {remainingCount} more bag{remainingCount === 1 ? '' : 's'} to unlock
-                            discount
-                          </span>
-                          <span>Save {bundleSaveFormatted}</span>
-                        </div>
-                      )}
-                      <div className="bp-selected-row is-total">
-                        <span>Grand Total</span>
-                        <strong>{formatInrFromPaise(previewPricing.merchandiseTotalPaise)}</strong>
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <p className="bp-selected-empty">
-                    Your 3-Pack cart is empty. Pick up to 3 unique Lay&apos;s flavors on the left or
-                    tap <strong>+</strong> in Shop above.
-                  </p>
-                )}
-              </div>
-
               <button
                 type="button"
                 className={`bp-cta-preview bp-cta-btn ${isComplete ? 'is-ready' : ''} ${
                   filledCount > 0 ? 'is-active' : 'is-empty'
                 }`}
-                onClick={handleProceedToCheckout}
+                data-bp-add-bundle-btn="true"
+                onClick={handleAddBundleToCart}
                 aria-label={
-                  filledCount > 0
-                    ? `${footerPrimaryLabel} (${formatInrFromPaise(previewPricing.merchandiseTotalPaise)})`
-                    : 'Pick a flavor before checkout'
+                  isComplete
+                    ? `Add completed 3-Pack to cart for ${pack3PriceFormatted}`
+                    : footerPrimaryLabel
                 }
               >
                 <span className="bp-cta-preview__label">{footerPrimaryLabel}</span>
-                {filledCount > 0 && (
+                {isComplete && (
                   <>
                     <span className="bp-cta-preview__sep" aria-hidden="true">
                       ·
                     </span>
-                    <span className="bp-cta-preview__price">
-                      {formatInrFromPaise(previewPricing.merchandiseTotalPaise)}
-                    </span>
+                    <span className="bp-cta-preview__price">{pack3PriceFormatted}</span>
+                    <span className="bp-cta-preview__save">SAVE {bundleSaveFormatted}</span>
                   </>
                 )}
               </button>
 
+              {(filledCount > 0 || cartPreview.totalBagCount > 0) && (
+                <div className="bp-footer-links">
+                  {filledCount > 0 && (
+                    <button
+                      type="button"
+                      className="bp-footer-link-btn"
+                      onClick={handleClearAllSlots}
+                      aria-label="Clear 3-Pack tray"
+                    >
+                      Clear Tray
+                    </button>
+                  )}
+                  {cartPreview.totalItemCount > 0 && (
+                    <button
+                      type="button"
+                      className="bp-footer-link-btn is-cart"
+                      onClick={() => setCartOpen(true)}
+                      aria-label="Open Cart panel"
+                    >
+                      View Cart ({cartPreview.totalItemCount}) ·{' '}
+                      {formatInrFromPaise(cartPreview.merchandiseTotalPaise)} →
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="tech-label bp-disclaimer">
-                {checkoutConfig?.shipping?.configured || checkoutConfig?.tax?.configured
-                  ? 'FINAL TOTALS & TAXES VERIFIED BY SERVER AT CHECKOUT'
-                  : 'PRICES IN INR · SHIPPING & TAXES VERIFIED BY SERVER AT REVIEW'}
+                3-PACK BUNDLE {pack3PriceFormatted} (SAVES {bundleSaveFormatted}) · ALL ITEMS IN TOP-RIGHT CART
               </div>
             </div>
           </div>
