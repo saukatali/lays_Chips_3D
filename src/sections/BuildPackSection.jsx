@@ -658,6 +658,40 @@ export function BuildPackSection({ reducedMotion }) {
     [safePackQty]
   );
 
+  const handleSwapSlot = useCallback(
+    (e, slotIdx) => {
+      handleRemoveSlot(e, slotIdx);
+      updateDiscreteState({
+        packFeedback: {
+          type: 'swap',
+          flavorId: null,
+          slotIdx,
+          message: `PICK REPLACEMENT FOR SLOT 0${slotIdx + 1}`,
+          ts: Date.now(),
+        },
+      });
+      handleEmptySlotClick();
+      const firstUnselected = pickerRef.current?.querySelector(
+        '.bp-picker-card:not(.is-selected) .bp-picker-card__product-btn'
+      );
+      firstUnselected?.focus?.({ preventScroll: true });
+    },
+    [handleRemoveSlot, handleEmptySlotClick]
+  );
+
+  const handleClearAllSlots = useCallback(() => {
+    if (completionTlRef.current) {
+      completionTlRef.current.kill();
+      completionTlRef.current = null;
+    }
+    updateDiscreteState({
+      buildPackSlots: [null, null, null],
+      buildPackQuantity: 1,
+      packFeedback: null,
+      spotlightFlavorId: null,
+    });
+  }, []);
+
   const handleProceedToCheckout = useCallback(() => {
     if (filledCount === 0) {
       updateDiscreteState({
@@ -1076,32 +1110,50 @@ export function BuildPackSection({ reducedMotion }) {
               {/* Selected Items & Price Summary Panel */}
               <div className="bp-selected-panel" aria-label="Selected items summary">
                 <div className="bp-selected-panel__head">
-                  <span className="tech-label bp-selected-panel__title">
-                    SELECTED ITEMS · {filledCount}/3
-                  </span>
-                  {filledCount > 0 && (
-                    <div className="bp-qty-stepper" aria-label="Pack quantity">
-                      <button
-                        type="button"
-                        className="bp-qty-stepper__btn"
-                        onClick={() => handleAdjustQuantity(-1)}
-                        disabled={safePackQty <= MIN_BUNDLE_QTY}
-                        aria-label="Decrease pack quantity"
-                      >
-                        −
-                      </button>
-                      <span className="bp-qty-stepper__val" data-bp-qty={safePackQty}>
-                        QTY {safePackQty}
+                  <div className="bp-selected-panel__heading-group">
+                    <span className="tech-label bp-selected-panel__title">
+                      SELECTED ITEMS · {filledCount}/3
+                    </span>
+                    {isComplete && (
+                      <span className="tech-label bp-selected-panel__bundle-pill">
+                        3-PACK SAVES {bundleSaveFormatted}
                       </span>
+                    )}
+                  </div>
+
+                  {filledCount > 0 && (
+                    <div className="bp-selected-panel__controls">
                       <button
                         type="button"
-                        className="bp-qty-stepper__btn"
-                        onClick={() => handleAdjustQuantity(1)}
-                        disabled={safePackQty >= MAX_BUNDLE_QTY}
-                        aria-label="Increase pack quantity"
+                        className="bp-selected-clear-btn"
+                        onClick={handleClearAllSlots}
+                        aria-label="Clear all selected flavors"
                       >
-                        +
+                        Clear
                       </button>
+                      <div className="bp-qty-stepper" aria-label="Bundle quantity">
+                        <button
+                          type="button"
+                          className="bp-qty-stepper__btn"
+                          onClick={() => handleAdjustQuantity(-1)}
+                          disabled={safePackQty <= MIN_BUNDLE_QTY}
+                          aria-label="Decrease pack quantity"
+                        >
+                          −
+                        </button>
+                        <span className="bp-qty-stepper__val" data-bp-qty={safePackQty}>
+                          QTY {safePackQty}
+                        </span>
+                        <button
+                          type="button"
+                          className="bp-qty-stepper__btn"
+                          onClick={() => handleAdjustQuantity(1)}
+                          disabled={safePackQty >= MAX_BUNDLE_QTY}
+                          aria-label="Increase pack quantity"
+                        >
+                          +
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1114,14 +1166,16 @@ export function BuildPackSection({ reducedMotion }) {
                         const entry = slotFlavorId ? flavorById.get(slotFlavorId) : null;
                         if (!entry) return null;
                         const bagUrl = shopBagUrls?.[entry.flavorIdx] || null;
+                        const lineTotalPaise = previewPricing.unitBagPaise * safePackQty;
                         return (
-                          <li key={slot.key} className="bp-selected-item">
-                            <span
-                              className="bp-selected-item__thumb"
-                              style={{ '--item-accent': entry.flavor.color }}
-                            >
+                          <li
+                            key={slot.key}
+                            className="bp-selected-item"
+                            style={{ '--item-accent': entry.flavor.color }}
+                          >
+                            <span className="bp-selected-item__thumb">
                               {bagUrl ? (
-                                <img src={bagUrl} alt="" draggable="false" />
+                                <img src={bagUrl} alt={entry.flavor.name} draggable="false" />
                               ) : (
                                 <span>{slot.number}</span>
                               )}
@@ -1129,22 +1183,48 @@ export function BuildPackSection({ reducedMotion }) {
                             <span className="bp-selected-item__meta">
                               <span className="bp-selected-item__name">{entry.flavor.name}</span>
                               <span className="tech-label bp-selected-item__sub">
-                                {slot.label} · {formatInrFromPaise(previewPricing.unitBagPaise)} ×{' '}
-                                {safePackQty}
+                                {slot.label} · Unit {formatInrFromPaise(previewPricing.unitBagPaise)}{' '}
+                                · Qty {safePackQty}
                               </span>
                             </span>
                             <span className="bp-selected-item__price">
-                              {formatInrFromPaise(previewPricing.unitBagPaise * safePackQty)}
+                              {formatInrFromPaise(lineTotalPaise)}
                             </span>
-                            <button
-                              type="button"
-                              className="bp-selected-item__remove"
-                              onClick={(e) => handleRemoveSlot(e, idx)}
-                              aria-label={`Remove ${entry.flavor.name} from summary`}
-                              title={`Remove ${entry.flavor.name}`}
-                            >
-                              ×
-                            </button>
+                            <div className="bp-selected-item__actions">
+                              <button
+                                type="button"
+                                className="bp-selected-item__swap"
+                                onClick={(e) => handleSwapSlot(e, idx)}
+                                aria-label={`Change flavor in ${slot.label}`}
+                                title={`Change flavor in ${slot.label}`}
+                              >
+                                <svg
+                                  width="11"
+                                  height="11"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2.4"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  aria-hidden="true"
+                                >
+                                  <polyline points="17 1 21 5 17 9" />
+                                  <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                                  <polyline points="7 23 3 19 7 15" />
+                                  <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+                                </svg>
+                              </button>
+                              <button
+                                type="button"
+                                className="bp-selected-item__remove"
+                                onClick={(e) => handleRemoveSlot(e, idx)}
+                                aria-label={`Remove ${entry.flavor.name} from summary`}
+                                title={`Remove ${entry.flavor.name}`}
+                              >
+                                ×
+                              </button>
+                            </div>
                           </li>
                         );
                       })}
@@ -1152,30 +1232,36 @@ export function BuildPackSection({ reducedMotion }) {
 
                     <div className="bp-selected-breakdown">
                       <div className="bp-selected-row">
-                        <span>Items Subtotal</span>
+                        <span>
+                          Subtotal ({filledCount * safePackQty} bag
+                          {filledCount * safePackQty === 1 ? '' : 's'})
+                        </span>
                         <span>{formatInrFromPaise(previewPricing.subtotalPaise)}</span>
                       </div>
                       {previewPricing.discountPaise > 0 ? (
                         <div className="bp-selected-row is-discount">
-                          <span>3-Pack Bundle Savings</span>
+                          <span>3-Pack Bundle Discount</span>
                           <span>−{formatInrFromPaise(previewPricing.discountPaise)}</span>
                         </div>
                       ) : (
                         <div className="bp-selected-row is-hint">
-                          <span>Add {remainingCount} more bag{remainingCount === 1 ? '' : 's'} to unlock</span>
+                          <span>
+                            Add {remainingCount} more bag{remainingCount === 1 ? '' : 's'} to unlock
+                            discount
+                          </span>
                           <span>Save {bundleSaveFormatted}</span>
                         </div>
                       )}
                       <div className="bp-selected-row is-total">
-                        <span>Estimated Total</span>
+                        <span>Grand Total</span>
                         <strong>{formatInrFromPaise(previewPricing.merchandiseTotalPaise)}</strong>
                       </div>
                     </div>
                   </>
                 ) : (
                   <p className="bp-selected-empty">
-                    Your 3-Pack cart is empty. Pick up to 3 unique Lay&apos;s flavors or tap{' '}
-                    <strong>+</strong> in Shop above.
+                    Your 3-Pack cart is empty. Pick up to 3 unique Lay&apos;s flavors on the left or
+                    tap <strong>+</strong> in Shop above.
                   </p>
                 )}
               </div>

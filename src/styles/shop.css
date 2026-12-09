@@ -55,21 +55,40 @@
 }
 
 .shop-pack-meter {
+  appearance: none;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 10px;
+  padding: 6px 12px;
   border-radius: var(--radius-pill);
   background: rgba(22, 19, 17, 0.06);
   border: 1px solid rgba(22, 19, 17, 0.14);
   color: var(--color-ink);
-  transition: background-color 0.25s ease, border-color 0.25s ease;
+  cursor: pointer;
+  transition:
+    background-color 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.2s ease,
+    box-shadow 0.25s ease;
+}
+
+.shop-pack-meter:hover {
+  transform: translateY(-1px);
+  border-color: rgba(22, 19, 17, 0.34);
+  box-shadow: 0 8px 18px -10px rgba(22, 19, 17, 0.25);
+}
+
+.shop-pack-meter.is-has-items:not(.is-complete) {
+  background: rgba(22, 19, 17, 0.9);
+  border-color: rgba(255, 210, 30, 0.5);
+  color: var(--color-yellow-lays);
 }
 
 .shop-pack-meter.is-complete {
-  background: rgba(20, 39, 22, 0.92);
-  border-color: rgba(68, 185, 89, 0.55);
+  background: rgba(20, 39, 22, 0.94);
+  border-color: rgba(68, 185, 89, 0.65);
   color: #9bf7ab;
+  box-shadow: 0 10px 24px -10px rgba(32, 145, 58, 0.48);
 }
 
 .shop-pack-meter__dots {
@@ -587,6 +606,7 @@
 
 .shop-toast__body {
   min-width: 0;
+  flex: 1;
 }
 
 .shop-toast__title {
@@ -599,6 +619,8 @@
   letter-spacing: 0.12em;
   color: var(--color-white);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .shop-toast__code {
@@ -612,6 +634,27 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.shop-toast__jump {
+  appearance: none;
+  flex-shrink: 0;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--color-yellow-lays);
+  color: var(--color-charcoal);
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.2s ease, transform 0.2s var(--ease-expo);
+}
+
+.shop-toast__jump:hover {
+  background: var(--color-white);
+  transform: translateY(-1px);
 }
 
 .shop-toast__remove {

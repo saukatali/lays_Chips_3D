@@ -42,7 +42,7 @@ function FallbackBagVector({ flavor }) {
   );
 }
 
-export function ShopSection({ reducedMotion = false }) {
+export function ShopSection({ reducedMotion = false, onViewPack }) {
   const {
     preloaderDone,
     shopBagUrls,
@@ -323,8 +323,13 @@ export function ShopSection({ reducedMotion = false }) {
           </div>
 
           <div className="shop-header__right shop-anim-head">
-            <div
-              className={`shop-pack-meter ${filledCount === 3 ? 'is-complete' : ''}`}
+            <button
+              type="button"
+              className={`shop-pack-meter ${filledCount === 3 ? 'is-complete' : ''} ${
+                filledCount > 0 ? 'is-has-items' : ''
+              }`}
+              onClick={() => onViewPack?.()}
+              aria-label={`View your 3-Pack selections (${filledCount} of 3 selected)`}
               aria-live="polite"
             >
               <span className="shop-pack-meter__dots" aria-hidden="true">
@@ -342,9 +347,13 @@ export function ShopSection({ reducedMotion = false }) {
                 })}
               </span>
               <span className="tech-label shop-pack-meter__label">
-                3-PACK · {filledCount}/3
+                {filledCount === 3
+                  ? '3-PACK · 3/3 · REVIEW & CHECKOUT →'
+                  : filledCount > 0
+                    ? `3-PACK · ${filledCount}/3 · VIEW PACK →`
+                    : '3-PACK · 0/3'}
               </span>
-            </div>
+            </button>
 
             <p className="shop-hint">
               Click a packet or hit{' '}
@@ -524,6 +533,15 @@ export function ShopSection({ reducedMotion = false }) {
             </div>
             <div className="shop-toast__desc">{activeToast.desc}</div>
           </div>
+          {!activeToast.isFeedback && onViewPack && (
+            <button
+              type="button"
+              className="shop-toast__jump"
+              onClick={() => onViewPack()}
+            >
+              Review →
+            </button>
+          )}
           <button
             type="button"
             className="shop-toast__remove"

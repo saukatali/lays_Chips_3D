@@ -179,7 +179,10 @@ export default function App() {
 
         <ChipStormSection reducedMotion={reducedMotion} />
 
-        <ShopSection reducedMotion={reducedMotion} />
+        <ShopSection
+          reducedMotion={reducedMotion}
+          onViewPack={() => handleNavigate('build')}
+        />
 
         <BuildPackSection reducedMotion={reducedMotion} />
 
